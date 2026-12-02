@@ -280,10 +280,10 @@ test.describe('Tier 4: Real-world Application Scenarios', () => {
     // Intercept Google token callback redirection
     await appPage.loginWithGoogle();
     
-    // Simulate user selecting Google account and returning with hash token + CSRF state
+    // Simulate user selecting Google account and returning with Google's actual hash order (state before access_token)
     await page.evaluate(() => {
       const state = sessionStorage.getItem('oauth_csrf_state') || '';
-      window.location.hash = `#access_token=google-oauth-token-123&token_type=Bearer&expires_in=3600&state=${encodeURIComponent(state)}`;
+      window.location.hash = `#state=${encodeURIComponent(state)}&access_token=google-oauth-token-123&token_type=Bearer&expires_in=3600&scope=email%20profile`;
       // Fire hashchange to let SPA process oauth
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
@@ -307,5 +307,76 @@ test.describe('Tier 4: Real-world Application Scenarios', () => {
     // Wait a brief moment or reload to complete async routing
     expect(sheetCreated).toBe(true);
     expect(sheetsWriteCalled).toBeDefined();
+  });
+
+  test('Flow 5: OAuth CSRF state mismatch rejects login and scrubs access_token from hash', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).VITE_GOOGLE_CLIENT_ID = 'real-client-id-xyz.apps.googleusercontent.com';
+    });
+
+    await page.goto('/');
+    await expect(appPage.googleLoginBtn).toBeVisible();
+    await appPage.loginWithGoogle();
+
+    await page.evaluate(() => {
+      window.location.hash = '#state=tampered-state&access_token=forged-token-999&token_type=Bearer&expires_in=3600';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    await expect(page.getByTestId('notification-toast')).toContainText('Invalid CSRF state');
+    await expect(appPage.googleLoginBtn).toBeVisible();
+
+    const { token, hash } = await page.evaluate(() => ({
+      token: window.localStorage.getItem('expense_google_token'),
+      hash: window.location.hash,
+    }));
+    expect(token).toBeNull();
+    expect(hash).not.toContain('forged-token-999');
+  });
+
+  test('Flow 6: Full-reload Google OAuth redirect with state before access_token succeeds cleanly', async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as any).VITE_GOOGLE_CLIENT_ID = 'real-client-id-xyz.apps.googleusercontent.com';
+    });
+
+    await page.route(/oauth2\/v3\/userinfo/, async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ email: 'realuser@example.com', name: 'Real Google User' }),
+      });
+    });
+
+    await page.route(/drive\/v3\/files/, async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ files: [] }),
+      });
+    });
+
+    await page.goto('/');
+    await expect(appPage.googleLoginBtn).toBeVisible();
+    await appPage.loginWithGoogle();
+
+    const state = await page.evaluate(() => sessionStorage.getItem('oauth_csrf_state') || '');
+    expect(state.length).toBeGreaterThan(0);
+
+    // Simulate full browser navigation back from accounts.google.com with state before access_token
+    await page.goto(
+      `/#state=${encodeURIComponent(state)}&access_token=ya29.real-reload-token&token_type=Bearer&expires_in=3599&scope=email%20profile&authuser=0&prompt=none`
+    );
+
+    await expect(page.getByTestId('no-projects-prompt')).toBeVisible();
+    await expect(page.getByTestId('notification-toast')).not.toBeVisible();
+
+    const { token, hash, remainingState } = await page.evaluate(() => ({
+      token: window.localStorage.getItem('expense_google_token'),
+      hash: window.location.hash,
+      remainingState: window.sessionStorage.getItem('oauth_csrf_state'),
+    }));
+    expect(token).toBe('ya29.real-reload-token');
+    expect(hash).not.toContain('ya29.real-reload-token');
+    expect(remainingState).toBeNull();
   });
 });

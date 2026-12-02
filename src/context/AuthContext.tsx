@@ -1,5 +1,10 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { showToast } from '../utils/toast';
+import {
+  generateOAuthCsrfState,
+  parseOAuthCallbackHash,
+  validateOAuthCsrfState,
+} from '../utils/oauth';
 
 export interface User {
   email: string;
@@ -167,6 +172,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [showSessionExpiredModal, setShowSessionExpiredModal] = useState<boolean>(false);
   const [authErrorToast, setAuthErrorToast] = useState<string | null>(null);
+  const loginInFlightRef = useRef<boolean>(false);
+
+  // Reset in-flight login guard when returning from Google OAuth via browser back (bfcache)
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        loginInFlightRef.current = false;
+        setIsLoading(false);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
 
   // Auto-clear authErrorToast after 4 seconds
   useEffect(() => {
@@ -204,58 +222,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [isAuthenticated, isMockMode]);
 
   useEffect(() => {
-    const googleToken = localStorage.getItem('expense_google_token');
-
-    if (googleToken && isInvalidOrExpiredToken(googleToken)) {
-      const trackedExpiresAt = getTrackedTokenExpiresAt(googleToken);
-      const wasTrackedExpired = trackedExpiresAt !== null && Date.now() >= trackedExpiresAt;
-      localStorage.removeItem('expense_google_token');
-      localStorage.removeItem('expense_google_token_expires_at');
-      localStorage.removeItem('expense_google_user');
-      if (isExpiredSessionToken(googleToken) || wasTrackedExpired) {
-        setShowSessionExpiredModal(true);
-        setUser(null);
-        setIsAuthenticated(false);
-        setIsLoading(false);
-        return;
+    const scrubOAuthHash = () => {
+      try {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch {
+        window.location.hash = '';
       }
-    }
-
-    if (!isInvalidOrExpiredToken(googleToken)) {
-      setIsMockMode(false);
-      setUser(getPersistedGoogleUser());
-      setIsAuthenticated(true);
-      setIsLoading(false);
-      return;
-    }
+    };
 
     let handlingHash = false;
     const handleHashAuth = async () => {
       if (handlingHash) return;
-      const hash = window.location.hash;
-      if (hash.includes('access_token=')) {
+      const parsed = parseOAuthCallbackHash(window.location.hash);
+      if (parsed.accessToken !== null) {
         handlingHash = true;
         try {
-          const cleanHash = hash.substring(hash.indexOf('access_token='));
-          const params = new URLSearchParams(cleanHash);
-          const token = params.get('access_token');
-          const expiresInRaw = params.get('expires_in');
-          const returnedState = params.get('state');
+          const token = parsed.accessToken;
+          const expiresInRaw = parsed.expiresIn;
+          const returnedState = parsed.state;
           const storedState = sessionStorage.getItem('oauth_csrf_state');
 
-          if (!storedState || !returnedState || storedState !== returnedState) {
+          if (!validateOAuthCsrfState(storedState, returnedState)) {
             console.error("OAuth state mismatch or missing state: potential CSRF attack");
+            scrubOAuthHash();
             setAuthErrorToast("Authentication error: Invalid CSRF state");
             setIsLoading(false);
             return;
           }
           sessionStorage.removeItem('oauth_csrf_state');
           // Scrub access_token from URL/history immediately before async userinfo fetch
-          try {
-            window.history.replaceState(null, '', window.location.pathname + window.location.search);
-          } catch {
-            window.location.hash = '';
-          }
+          scrubOAuthHash();
 
           if (token) {
             localStorage.setItem('expense_google_token', token);
@@ -265,8 +261,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               'expense_google_token_expires_at',
               JSON.stringify({ token, expiresAt: Date.now() + safeExpiresSec * 1000 })
             );
+            localStorage.removeItem('expense_mock_session');
             localStorage.setItem('pref_mock_mode', 'false');
             setIsMockMode(false);
+            setShowSessionExpiredModal(false);
             let userProfile: User = { email: 'cloud@example.com', name: 'Google User' };
             try {
               const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -283,15 +281,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setUser(userProfile);
             setIsAuthenticated(true);
           }
+          setIsLoading(false);
         } finally {
           handlingHash = false;
         }
-      } else if (hash.includes('error=access_denied')) {
+      } else if (parsed.error === 'access_denied') {
+        sessionStorage.removeItem('oauth_csrf_state');
+        scrubOAuthHash();
         setAuthErrorToast('Access Denied');
+        setIsLoading(false);
       }
-      setIsLoading(false);
     };
-    handleHashAuth();
+
+    const initialParsed = parseOAuthCallbackHash(window.location.hash);
+    const hasInitialOAuthCallback =
+      initialParsed.accessToken !== null || initialParsed.error === 'access_denied';
+
+    if (hasInitialOAuthCallback) {
+      void handleHashAuth();
+    } else {
+      const googleToken = localStorage.getItem('expense_google_token');
+
+      if (googleToken && isInvalidOrExpiredToken(googleToken)) {
+        const trackedExpiresAt = getTrackedTokenExpiresAt(googleToken);
+        const wasTrackedExpired = trackedExpiresAt !== null && Date.now() >= trackedExpiresAt;
+        localStorage.removeItem('expense_google_token');
+        localStorage.removeItem('expense_google_token_expires_at');
+        localStorage.removeItem('expense_google_user');
+        if (isExpiredSessionToken(googleToken) || wasTrackedExpired) {
+          setShowSessionExpiredModal(true);
+          setUser(null);
+          setIsAuthenticated(false);
+        }
+        setIsLoading(false);
+      } else if (!isInvalidOrExpiredToken(googleToken)) {
+        setIsMockMode(false);
+        setUser(getPersistedGoogleUser());
+        setIsAuthenticated(true);
+        setIsLoading(false);
+      } else {
+        setIsLoading(false);
+      }
+    }
+
     window.addEventListener('hashchange', handleHashAuth);
     return () => window.removeEventListener('hashchange', handleHashAuth);
   }, []);
@@ -368,21 +400,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const login = async () => {
+    if (loginInFlightRef.current) {
+      return;
+    }
     const clientId = getClientId();
     if (!clientId) {
       console.warn("No Google Client ID provided. Falling back to Mock Login.");
       await loginAsMock();
       return;
     }
-    if (await checkIsTrulyOffline()) {
-      setAuthErrorToast('You are currently offline');
-      showToast('You are currently offline', 'error');
-      return;
-    }
-    setIsLoading(true);
+    loginInFlightRef.current = true;
     try {
+      if (await checkIsTrulyOffline()) {
+        setAuthErrorToast('You are currently offline');
+        showToast('You are currently offline', 'error');
+        loginInFlightRef.current = false;
+        return;
+      }
+      setIsLoading(true);
       const redirectUri = window.location.origin + window.location.pathname;
-      const csrfState = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2);
+      const csrfState = generateOAuthCsrfState();
       sessionStorage.setItem('oauth_csrf_state', csrfState);
 
       const scopes = [
@@ -413,12 +450,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isPlaywrightTest) {
         console.log('Playwright test environment detected; awaiting SPA hashchange callback for OAuth.');
         setIsLoading(false);
+        loginInFlightRef.current = false;
       } else {
         window.location.href = authUrl;
       }
     } catch (err) {
       console.error("Google login failed:", err);
       setIsLoading(false);
+      loginInFlightRef.current = false;
     }
   };
 
