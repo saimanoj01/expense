@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Transaction, Project, StorageAdapter, MonthlyLock } from '../../services/storage';
+import type { LoginOptions } from '../../context/AuthContext';
 import { useTransactions } from '../../hooks/useTransactions';
 import { useBudgets } from '../../hooks/useBudgets';
 import { useCsvImport } from '../../hooks/useCsvImport';
@@ -38,7 +39,8 @@ export interface ModalHostProps {
   loadProjects: () => Promise<void>;
   refreshProjectData: () => void;
   storageAdapter: StorageAdapter | null;
-  logout: () => void;
+  login: (options?: LoginOptions) => Promise<void> | void;
+  logout: () => Promise<void> | void;
   locks?: MonthlyLock[];
   txnHooks: ReturnType<typeof useTransactions>;
   budgetHooks: ReturnType<typeof useBudgets>;
@@ -71,12 +73,14 @@ export const ModalHost: React.FC<ModalHostProps> = ({
   loadProjects,
   refreshProjectData,
   storageAdapter,
+  login,
   logout,
   locks,
   txnHooks,
   budgetHooks,
   csvHooks,
 }) => {
+  const [isReconnecting, setIsReconnecting] = useState(false);
   const isEditingTxnLocked = Boolean(
     editingTxnId &&
       editingTxnData?.date &&
@@ -253,25 +257,47 @@ export const ModalHost: React.FC<ModalHostProps> = ({
         isOpen={showSessionExpiredModal}
         onClose={() => {
           setShowSessionExpiredModal(false);
-          logout();
         }}
         dataTestId="session-expired-modal"
-        title="Session Expired"
+        title="Reconnect Google Session"
         maxWidth="max-w-sm"
         className="p-6 text-center"
       >
-        <h3 className="font-bold text-base text-negative mb-2">Session Expired</h3>
-        <p className="text-xs text-muted-foreground mb-4">Please log in again.</p>
-        <button
-          data-testid="modal-ok-btn"
-          onClick={() => {
-            setShowSessionExpiredModal(false);
-            logout();
-          }}
-          className="px-5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-bold"
-        >
-          OK
-        </button>
+        <h3 className="font-bold text-base text-foreground mb-2">
+          Google Session Expired
+        </h3>
+        <p className="text-xs text-muted-foreground mb-5 leading-relaxed">
+          Your Google authorization needs to be reconnected to keep syncing your workspace. Reconnect in one tap without losing your current workspace, or sign out to switch accounts.
+        </p>
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            data-testid="modal-reconnect-btn"
+            disabled={isReconnecting}
+            onClick={() => {
+              if (isReconnecting) return;
+              setIsReconnecting(true);
+              void Promise.resolve(login({ forceAccountSelect: false })).finally(() => {
+                setIsReconnecting(false);
+                setShowSessionExpiredModal(false);
+              });
+            }}
+            className="w-full px-4 py-2.5 rounded-[10px] bg-primary hover:bg-primary/95 text-primary-foreground text-xs font-semibold border border-[hsl(var(--gold)/0.4)] transition-colors focus-visible:ring-2 ring-ring/40 disabled:opacity-60"
+          >
+            Reconnect Google
+          </button>
+          <button
+            type="button"
+            data-testid="modal-ok-btn"
+            onClick={() => {
+              setShowSessionExpiredModal(false);
+              void logout();
+            }}
+            className="w-full px-4 py-2 rounded-[10px] bg-surface2 hover:bg-secondary border border-border text-muted-foreground hover:text-foreground text-xs font-medium transition-colors focus-visible:ring-2 ring-ring/40"
+          >
+            Sign Out / Switch Account
+          </button>
+        </div>
       </Modal>
     </>
   );

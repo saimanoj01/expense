@@ -80,3 +80,6 @@ blob-report/
 __pycache__/
 *.py[cod]
 
+# Cloudflare Wrangler
+.wrangler/
+workers/oauth-proxy/.dev.vars

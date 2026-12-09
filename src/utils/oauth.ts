@@ -5,6 +5,60 @@ export interface OAuthHashCallback {
   error: string | null;
 }
 
+export interface OAuthSearchCallback {
+  code: string | null;
+  state: string | null;
+  error: string | null;
+  errorDescription: string | null;
+}
+
+/**
+ * Parses OAuth 2.0 authorization code flow parameters from a URL query string
+ * (`window.location.search`), such as `?code=...&state=...` or
+ * `?error=access_denied&error_description=...&state=...`.
+ *
+ * Returns all-null fields for empty or unrelated query strings.
+ */
+export function parseOAuthCallbackSearch(search: string): OAuthSearchCallback {
+  const empty: OAuthSearchCallback = {
+    code: null,
+    state: null,
+    error: null,
+    errorDescription: null,
+  };
+
+  if (!search) {
+    return empty;
+  }
+
+  let query = search.startsWith('?') ? search.slice(1) : search;
+  const hashIdx = query.indexOf('#');
+  if (hashIdx !== -1) {
+    query = query.slice(0, hashIdx);
+  }
+
+  if (!query || !query.includes('=')) {
+    return empty;
+  }
+
+  const params = new URLSearchParams(query);
+  const getParam = (key: string): string | null => {
+    const value = params.get(key);
+    if (value === null) {
+      return null;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
+  return {
+    code: getParam('code'),
+    state: getParam('state'),
+    error: getParam('error'),
+    errorDescription: getParam('error_description'),
+  };
+}
+
 /**
  * Parses OAuth 2.0 implicit-flow parameters from a URL hash fragment regardless of
  * parameter order (e.g., Google OAuth returns `#state=...&access_token=...`, whereas

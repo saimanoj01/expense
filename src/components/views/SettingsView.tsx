@@ -21,7 +21,7 @@ import {
   LogOut,
   Activity,
 } from 'lucide-react';
-import type { User } from '../../context/AuthContext';
+import type { AuthPersistenceMode, User } from '../../context/AuthContext';
 import type {
   Project,
   Category,
@@ -66,6 +66,9 @@ export interface SettingsViewProps {
   duplicateTxnIds?: Set<string>;
   storageAdapter?: StorageAdapter | null;
   isMockMode?: boolean;
+  authPersistenceMode?: AuthPersistenceMode;
+  hasSealedRefreshToken?: boolean;
+  isOfflineSession?: boolean;
   user?: User | null;
   onLogout?: () => Promise<void> | void;
   onSelectProject?: (projectId: string) => void;
@@ -90,6 +93,9 @@ export function SettingsView({
   duplicateTxnIds,
   storageAdapter,
   isMockMode = true,
+  authPersistenceMode = 'browser',
+  hasSealedRefreshToken = false,
+  isOfflineSession = false,
   user,
   onLogout,
   onSelectProject,
@@ -536,13 +542,48 @@ export function SettingsView({
           className="pt-3 border-t border-border/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-body font-semibold text-foreground truncate">
                 {user?.name || 'User'}
               </span>
               <span className="px-2 py-0.5 rounded bg-surface2 text-label text-muted-foreground">
                 {isMockMode ? 'Mock / Demo Session' : user?.email || 'Google Account'}
               </span>
+              {!isMockMode && (() => {
+                const badge = isOfflineSession
+                  ? {
+                      status: 'offline',
+                      label: 'Offline — Waiting to Reconnect',
+                      pillClass: 'bg-warning/15 border-warning/30 text-warning',
+                      dotClass: 'bg-warning',
+                    }
+                  : authPersistenceMode === 'proxy' && hasSealedRefreshToken
+                  ? {
+                      status: 'auto-refresh',
+                      label: 'Auto-Refresh Active',
+                      pillClass: 'bg-positive/15 border-positive/30 text-positive',
+                      dotClass: 'bg-positive',
+                    }
+                  : {
+                      status: 'standard',
+                      label: 'Standard 1h Session',
+                      pillClass: 'bg-surface2 border-border text-muted-foreground',
+                      dotClass: 'bg-muted-foreground/70',
+                    };
+                return (
+                  <span
+                    data-testid="auth-persistence-badge"
+                    data-status={badge.status}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-label font-medium ${badge.pillClass}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${badge.dotClass}`}
+                    />
+                    <span>{badge.label}</span>
+                  </span>
+                );
+              })()}
             </div>
             {!isMockMode && user?.email && (
               <p className="text-label text-muted-foreground mt-0.5 truncate">

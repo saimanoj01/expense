@@ -1,0 +1,17 @@
+name = "nidhi-oauth-proxy"
+main = "src/index.mjs"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Comma-separated list of exact origins permitted to call this Worker.
+# Replace with your own GitHub Pages / custom domain origin(s) before deploying.
+ALLOWED_ORIGINS = "https://saimanoj01.github.io,http://localhost:3000,http://localhost:3001"
+
+# Comma-separated list of exact authorized redirect URIs permitted for /exchange.
+# Restricts code exchanges to Nidhi's exact app paths (prevents cross-app path reuse on shared origins).
+ALLOWED_REDIRECT_URIS = "https://saimanoj01.github.io/expense/,http://localhost:3000/,http://localhost:3001/"
+
+# Secrets (set via `npx wrangler secret put <NAME>` — NEVER commit to git):
+#   GOOGLE_CLIENT_ID      - Nidhi's GCP Web OAuth Client ID
+#   GOOGLE_CLIENT_SECRET  - Nidhi's GCP Web OAuth Client Secret
+#   TOKEN_CIPHER_KEY      - 32-byte base64 key (`openssl rand -base64 32`)

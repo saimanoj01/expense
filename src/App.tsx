@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { AnimatePresence, LayoutGroup, motion, MotionConfig, useReducedMotion } from 'framer-motion';
-import { Loader2 } from 'lucide-react';
+import { Loader2, WifiOff } from 'lucide-react';
 import { dur, ease, vaultContainer, vaultItem } from './theme/motion';
 import { LotusEmblem } from './components/motion/LotusEmblem';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -54,6 +54,34 @@ import { useCsvImport } from './hooks/useCsvImport';
 import { showToast } from './utils/toast';
 import { isTransactionNeedsReview, isTransactionPending } from './utils/transactionTaxonomy';
 
+const VISIBILITY_REFRESH_WINDOW_MS = 5 * 60 * 1000;
+
+function isStoredGoogleTokenMissingOrExpiringSoon(): boolean {
+  try {
+    const currentToken = localStorage.getItem('expense_google_token');
+    if (!currentToken || currentToken.trim() === '') return true;
+    const raw = localStorage.getItem('expense_google_token_expires_at');
+    if (!raw) return true;
+    let expiresAt: number | null = null;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number };
+      if (parsed.token && parsed.token !== currentToken) return true;
+      if (typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)) {
+        expiresAt = parsed.expiresAt;
+      }
+    } else {
+      const legacy = Number(raw);
+      if (Number.isFinite(legacy) && legacy > 0) {
+        expiresAt = legacy;
+      }
+    }
+    if (expiresAt === null) return true;
+    return expiresAt - Date.now() <= VISIBILITY_REFRESH_WINDOW_MS;
+  } catch {
+    return true;
+  }
+}
+
 interface MainRouterProps {
   activeProject: Project;
   projects: Project[];
@@ -87,6 +115,9 @@ interface MainRouterProps {
   theme?: 'light' | 'dark';
   setTheme?: React.Dispatch<React.SetStateAction<'light' | 'dark'>>;
   isMockMode?: boolean;
+  authPersistenceMode?: ReturnType<typeof useAuth>['authPersistenceMode'];
+  hasSealedRefreshToken?: boolean;
+  isOfflineSession?: boolean;
   user?: ReturnType<typeof useAuth>['user'];
   logout?: () => Promise<void> | void;
   onLoadSampleData?: () => void;
@@ -125,6 +156,9 @@ function MainRouter({
   theme,
   setTheme,
   isMockMode,
+  authPersistenceMode,
+  hasSealedRefreshToken,
+  isOfflineSession,
   user,
   logout,
   onLoadSampleData
@@ -380,6 +414,9 @@ function MainRouter({
           duplicateTxnIds={txnHooks.duplicateTxnIds}
           storageAdapter={storageAdapter}
           isMockMode={isMockMode}
+          authPersistenceMode={authPersistenceMode}
+          hasSealedRefreshToken={hasSealedRefreshToken}
+          isOfflineSession={isOfflineSession}
           user={user}
           onLogout={logout}
           onSelectProject={pId => selectProject(pId)}
@@ -483,17 +520,23 @@ function MainRouter({
 }
 
 function AppInner() {
-  const { 
-    user, 
-    isAuthenticated, 
-    isMockMode, 
-    login, 
-    loginAsMock, 
-    logout, 
+  const {
+    user,
+    isAuthenticated,
+    isLoading: authIsLoading,
+    isMockMode,
+    authPersistenceMode,
+    hasSealedRefreshToken,
+    isRecoveringSession,
+    isOfflineSession,
+    refreshAccessToken,
+    login,
+    loginAsMock,
+    logout,
     setAuthErrorToast,
     showSessionExpiredModal,
     setShowSessionExpiredModal,
-    authErrorToast
+    authErrorToast,
   } = useAuth();
   const {
     projects,
@@ -507,6 +550,11 @@ function AppInner() {
     deleteProjectById,
     loadProjects,
   } = useApp();
+
+  const hasSealedRefreshTokenRef = useRef(hasSealedRefreshToken);
+  hasSealedRefreshTokenRef.current = hasSealedRefreshToken;
+  const isOfflineSessionRef = useRef(isOfflineSession);
+  isOfflineSessionRef.current = isOfflineSession;
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('expense_theme');
@@ -572,13 +620,14 @@ function AppInner() {
       hasTriggeredOnboarding.current = false;
       return;
     }
+    if (isOfflineSession) return;
     if (isProjectsLoaded && !isLoading) {
       if (projects.length === 0 && !hasTriggeredOnboarding.current) {
         hasTriggeredOnboarding.current = true;
         setShowCreateModal(true);
       }
     }
-  }, [isAuthenticated, isProjectsLoaded, projects.length, isLoading]);
+  }, [isAuthenticated, isOfflineSession, isProjectsLoaded, projects.length, isLoading]);
   const [pendingDuplicateTxn, setPendingDuplicateTxn] = useState<Transaction | null>(null);
   
   const [showBulkDeleteConfirmModal, setShowBulkDeleteConfirmModal] = useState(false);
@@ -621,9 +670,17 @@ function AppInner() {
 
   const refreshProjectData = async (options?: { forceRemote?: boolean; silent?: boolean }) => {
     if (!isAuthenticated || !activeProject || !storageAdapter) return;
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    if (!isMockMode && options?.forceRemote && isOffline) {
+      // Never wipe the in-memory adapter cache or force a remote reload while offline.
+      if (!options.silent) {
+        showToast('You are currently offline', 'error');
+      }
+      return;
+    }
     const seq = ++refreshSeqRef.current;
     const projectId = activeProject.id;
-    if (options?.forceRemote) {
+    if (options?.forceRemote && !isOffline) {
       storageAdapter.invalidateCache?.(projectId);
     }
     setIsRefreshing(true);
@@ -674,21 +731,37 @@ function AppInner() {
   // Auto-refresh from Google Sheets when returning to a tab hidden for >60s
   useEffect(() => {
     if (!isAuthenticated || !activeProject || isMockMode) return;
+    let cancelled = false;
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         hiddenSinceRef.current = Date.now();
       } else if (document.visibilityState === 'visible') {
         const hiddenAt = hiddenSinceRef.current;
         hiddenSinceRef.current = null;
-        if (hiddenAt && Date.now() - hiddenAt > 60_000) {
-          void refreshProjectData({ forceRemote: true, silent: true });
-        }
+        if (!hiddenAt || Date.now() - hiddenAt <= 60_000) return;
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+        void (async () => {
+          if (
+            !isMockMode &&
+            hasSealedRefreshTokenRef.current &&
+            (isOfflineSessionRef.current || isStoredGoogleTokenMissingOrExpiringSoon())
+          ) {
+            const refreshedToken = await refreshAccessToken({ reason: 'visibility_sync' });
+            if (cancelled || !refreshedToken) return;
+          }
+          if (cancelled || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+          await refreshProjectData({ forceRemote: true, silent: true });
+        })();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated, activeProject?.id, isMockMode, storageAdapter]);
+  }, [isAuthenticated, activeProject?.id, isMockMode, storageAdapter, refreshAccessToken]);
 
   const csvHooks = useCsvImport(
     txnHooks.transactions,
@@ -966,7 +1039,38 @@ function AppInner() {
 
         <main ref={mainRef} className="flex-1 overflow-y-auto print:overflow-visible px-4 md:px-6 print:px-0 pt-0 pb-24 md:pb-4 print:pb-0 w-full relative custom-scrollbar">
           <div className="max-w-6xl mx-auto w-full">
-            {!isAuthenticated ? (
+            {!authIsLoading && !isRecoveringSession && isAuthenticated && !isMockMode && isOfflineSession && (
+              <div
+                data-testid="offline-session-banner"
+                role="status"
+                aria-live="polite"
+                className="print:hidden mt-2 mb-1 px-3.5 py-2 rounded-[10px] bg-warning/10 border border-warning/30 text-warning text-label font-medium flex items-center gap-2"
+              >
+                <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Offline — will reconnect automatically when back online</span>
+              </div>
+            )}
+            {authIsLoading || isRecoveringSession ? (
+              <div
+                data-testid="auth-recovering-screen"
+                role="status"
+                aria-live="polite"
+                className="relative flex flex-col items-center justify-center min-h-[68vh] py-12 px-4 text-center overflow-hidden"
+              >
+                <div className="mb-6">
+                  <LotusEmblem size="lg" />
+                </div>
+                <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-card/85 border border-[hsl(var(--gold)/0.32)] shadow-[0_8px_28px_-10px_hsl(var(--gold-bright)/0.25)]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[hsl(var(--gold-bright))]" aria-hidden="true" />
+                  <span className="text-body font-medium text-foreground tracking-tight">
+                    Restoring your session…
+                  </span>
+                </div>
+                <p className="mt-3 text-label text-muted-foreground">
+                  Connecting securely to your Google Workspace
+                </p>
+              </div>
+            ) : !isAuthenticated ? (
           <motion.div
             variants={vaultContainer}
             initial="hidden"
@@ -1049,6 +1153,9 @@ function AppInner() {
             theme={theme}
             setTheme={setTheme}
             isMockMode={isMockMode}
+            authPersistenceMode={authPersistenceMode}
+            hasSealedRefreshToken={hasSealedRefreshToken}
+            isOfflineSession={isOfflineSession}
             user={user}
             logout={logout}
             onLoadSampleData={isMockMode ? handleLoadSampleData : undefined}
@@ -1132,6 +1239,7 @@ function AppInner() {
         loadProjects={loadProjects}
         refreshProjectData={refreshProjectData}
         storageAdapter={storageAdapter}
+        login={login}
         logout={logout}
         locks={locks}
         txnHooks={txnHooks}
