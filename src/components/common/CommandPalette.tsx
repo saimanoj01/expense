@@ -547,7 +547,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
             {/* List Results */}
             <LayoutGroup id="cmd-palette">
-              <div
+              <motion.div
+                layoutScroll
                 ref={listRef}
                 className="max-h-80 overflow-y-auto custom-scrollbar p-2 space-y-1"
               >
@@ -608,7 +609,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     );
                   })
                 )}
-              </div>
+              </motion.div>
             </LayoutGroup>
 
             {/* Footer Navigation Hints */}

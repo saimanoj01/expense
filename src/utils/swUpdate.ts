@@ -13,6 +13,14 @@ import {
 export { NEW_VERSION_ACTION, NEW_VERSION_TOAST };
 
 let pendingReload = false;
+let reloadTriggered = false;
+let cancelPendingAnnouncement: (() => void) | null = null;
+
+function reloadOnce(): void {
+  if (reloadTriggered) return;
+  reloadTriggered = true;
+  window.location.reload();
+}
 
 function showNewVersionToast(onReload: () => void): void {
   showToast(NEW_VERSION_TOAST, 'info', {
@@ -28,12 +36,21 @@ function showNewVersionToast(onReload: () => void): void {
 
 /**
  * Offer a Reload toast once a new worker is ready — deferred while a modal dialog is open.
+ * Cancels any earlier pending poll so newer update notifications supersede stale ones.
  */
-export function announceNewVersionWhenIdle(onReload = () => window.location.reload(), retryMs = 2000): void {
-  announceWhenIdle({
+export function announceNewVersionWhenIdle(
+  onReload = reloadOnce,
+  retryMs = 2000
+): void {
+  cancelPendingAnnouncement?.();
+  cancelPendingAnnouncement = announceWhenIdle({
     isDialogOpen: () => isDialogOpen(document),
-    notify: () => showNewVersionToast(onReload),
+    notify: () => {
+      cancelPendingAnnouncement = null;
+      showNewVersionToast(onReload);
+    },
     setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+    clearTimeout: handle => window.clearTimeout(handle as number),
     retryMs,
   });
 }
@@ -51,8 +68,26 @@ export function attachRegistrationUpdates(
     () => Boolean(container.controller),
     (waiting: WaitingWorkerLike) => {
       announceNewVersionWhenIdle(() => {
+        // If another tab already activated this worker or a newer deploy superseded it,
+        // reload immediately rather than posting a no-op SKIP_WAITING.
+        if (
+          waiting.state === 'activated' ||
+          waiting.state === 'redundant' ||
+          container.controller === waiting
+        ) {
+          reloadOnce();
+          return;
+        }
+        if (pendingReload) return;
         pendingReload = true;
+        waiting.addEventListener('statechange', () => {
+          if (waiting.state === 'activated' || waiting.state === 'redundant') {
+            reloadOnce();
+          }
+        });
         waiting.postMessage({ type: 'SKIP_WAITING' });
+        // Fallback in case controllerchange/statechange does not fire promptly.
+        window.setTimeout(reloadOnce, 1500);
       });
     }
   );
@@ -62,10 +97,10 @@ export function attachRegistrationUpdates(
 export function watchServiceWorkerUpdates(container: ServiceWorkerContainer): void {
   watchControllerChanges(container, () => {
     if (pendingReload) {
-      window.location.reload();
+      reloadOnce();
       return;
     }
-    announceNewVersionWhenIdle();
+    announceNewVersionWhenIdle(reloadOnce);
   });
 
   // A hash-routed tab never navigates, so check for a new worker when it becomes visible

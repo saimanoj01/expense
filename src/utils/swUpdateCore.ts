@@ -31,16 +31,37 @@ export interface AnnounceDeps {
   isDialogOpen: () => boolean;
   notify: () => void;
   setTimeout: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (handle: unknown) => void;
   retryMs?: number;
 }
 
-/** Show the toast once no dialog is open, re-checking every `retryMs` (default 2s). */
-export function announceWhenIdle(deps: AnnounceDeps): void {
-  if (deps.isDialogOpen()) {
-    deps.setTimeout(() => announceWhenIdle(deps), deps.retryMs ?? 2000);
-    return;
-  }
-  deps.notify();
+/**
+ * Show the toast once no dialog is open, re-checking every `retryMs` (default 2s).
+ * Returns a cancel function so newer announcements can cleanly supersede an earlier poll.
+ */
+export function announceWhenIdle(deps: AnnounceDeps): () => void {
+  let cancelled = false;
+  let timerHandle: unknown = undefined;
+
+  const tick = () => {
+    if (cancelled) return;
+    if (deps.isDialogOpen()) {
+      timerHandle = deps.setTimeout(tick, deps.retryMs ?? 2000);
+      return;
+    }
+    timerHandle = undefined;
+    deps.notify();
+  };
+
+  tick();
+
+  return () => {
+    cancelled = true;
+    if (timerHandle !== undefined && deps.clearTimeout) {
+      deps.clearTimeout(timerHandle);
+      timerHandle = undefined;
+    }
+  };
 }
 
 export interface UpdateContainer {
@@ -49,18 +70,24 @@ export interface UpdateContainer {
 }
 
 /**
- * Listen for a new service worker taking control of this page and call `announce` once.
- * The controller is tracked live: the first-ever install claims an uncontrolled page (not
- * an update), while a later swap in the same tab (old worker → new worker) is announced.
+ * Listen for a new service worker taking control of this page and call `announce` once
+ * per distinct controller swap. The very first install claims an uncontrolled page (not
+ * an update), while later swaps on a long-lived tab are announced.
  */
 export function watchControllerChanges(container: UpdateContainer, announce: () => void): void {
   let hadController = Boolean(container.controller);
-  let notified = false;
+  let lastNotifiedController: unknown = container.controller;
   container.addEventListener('controllerchange', () => {
-    const isUpdate = isUpdateControllerChange(hadController, notified);
+    const current = container.controller;
+    const isRepeat =
+      hadController && current != null && current === lastNotifiedController;
+    const isUpdate = isUpdateControllerChange(hadController, isRepeat);
     hadController = true;
-    if (!isUpdate) return;
-    notified = true;
+    if (!isUpdate) {
+      lastNotifiedController = current;
+      return;
+    }
+    lastNotifiedController = current;
     announce();
   });
 }
@@ -78,24 +105,24 @@ export interface RegistrationLike {
 }
 
 /**
- * Watch a registration for a waiting updated worker (safe for React.lazy code-split builds:
+ * Watch a registration for waiting updated workers (safe for React.lazy code-split builds:
  * the new worker stays waiting until the user clicks Reload and sends SKIP_WAITING).
+ * Deduplicates per worker instance and keeps listening for subsequent deploys on long-lived tabs.
  */
 export function watchWaitingWorker(
   registration: RegistrationLike,
   hasController: () => boolean,
   onUpdateReady: (worker: WaitingWorkerLike) => void
 ): void {
-  let notified = false;
+  const notifiedWorkers = new WeakSet<WaitingWorkerLike>();
   const emitOnce = (worker: WaitingWorkerLike | null) => {
-    if (!worker || notified || !hasController()) return;
-    notified = true;
+    if (!worker || notifiedWorkers.has(worker) || !hasController()) return;
+    notifiedWorkers.add(worker);
     onUpdateReady(worker);
   };
 
   if (registration.waiting) {
     emitOnce(registration.waiting);
-    return;
   }
 
   registration.addEventListener('updatefound', () => {

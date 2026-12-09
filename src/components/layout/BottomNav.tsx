@@ -37,8 +37,15 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     currentRoute.view === 'overview' ||
     currentRoute.view === 'bucket' ||
     currentRoute.view === 'category';
-  const isMoreActive =
-    showMoreMenu || ['trends', 'reports', 'settings'].includes(currentRoute.view);
+  const activeTab: 'overview' | 'transactions' | 'budgets' | 'more' = showMoreMenu
+    ? 'more'
+    : isOverview
+    ? 'overview'
+    : currentRoute.view === 'transactions'
+    ? 'transactions'
+    : currentRoute.view === 'budgets'
+    ? 'budgets'
+    : 'more';
   const indicatorTransition = prefersReduced ? { duration: 0 } : spring;
 
   // Guardrail G2: Close drawer on Escape with stopPropagation so NavigationContext.goBack() does not fire
@@ -73,10 +80,10 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 navigate(`#/month/${activeMonth}`);
               }}
               className={`relative flex flex-col items-center justify-center flex-1 py-1 text-label font-medium transition-colors ${
-                isOverview ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+                activeTab === 'overview' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              {isOverview && (
+              {activeTab === 'overview' && (
                 <motion.span
                   layoutId="bottom-nav-active-bar"
                   aria-hidden="true"
@@ -84,7 +91,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                   className="pointer-events-none absolute -top-1 w-7 h-[2px] rounded-full bg-[hsl(var(--gold))]"
                 />
               )}
-              <LayoutDashboard className={`w-5 h-5 mb-0.5 ${isOverview ? 'text-[hsl(var(--gold))]' : ''}`} />
+              <LayoutDashboard className={`w-5 h-5 mb-0.5 ${activeTab === 'overview' ? 'text-[hsl(var(--gold))]' : ''}`} />
               <span>Overview</span>
             </button>
 
@@ -97,12 +104,12 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 navigate(`#/transactions?month=${activeMonth}`);
               }}
               className={`relative flex flex-col items-center justify-center flex-1 py-1 text-label font-medium transition-colors ${
-                currentRoute.view === 'transactions'
+                activeTab === 'transactions'
                   ? 'text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              {currentRoute.view === 'transactions' && (
+              {activeTab === 'transactions' && (
                 <motion.span
                   layoutId="bottom-nav-active-bar"
                   aria-hidden="true"
@@ -113,7 +120,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               <span className="relative inline-flex">
                 <Receipt
                   className={`w-5 h-5 mb-0.5 ${
-                    currentRoute.view === 'transactions' ? 'text-[hsl(var(--gold))]' : ''
+                    activeTab === 'transactions' ? 'text-[hsl(var(--gold))]' : ''
                   }`}
                 />
                 {totalReviewCount > 0 && (
@@ -159,12 +166,12 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                 navigate(`#/budgets?month=${activeMonth}`);
               }}
               className={`relative flex flex-col items-center justify-center flex-1 py-1 text-label font-medium transition-colors ${
-                currentRoute.view === 'budgets'
+                activeTab === 'budgets'
                   ? 'text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              {currentRoute.view === 'budgets' && (
+              {activeTab === 'budgets' && (
                 <motion.span
                   layoutId="bottom-nav-active-bar"
                   aria-hidden="true"
@@ -174,7 +181,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               )}
               <Target
                 className={`w-5 h-5 mb-0.5 ${
-                  currentRoute.view === 'budgets' ? 'text-[hsl(var(--gold))]' : ''
+                  activeTab === 'budgets' ? 'text-[hsl(var(--gold))]' : ''
                 }`}
               />
               <span>Budgets</span>
@@ -187,12 +194,12 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               aria-expanded={showMoreMenu}
               onClick={() => setShowMoreMenu(prev => !prev)}
               className={`relative flex flex-col items-center justify-center flex-1 py-1 text-label font-medium transition-colors ${
-                isMoreActive
+                activeTab === 'more'
                   ? 'text-foreground'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              {isMoreActive && (
+              {activeTab === 'more' && (
                 <motion.span
                   layoutId="bottom-nav-active-bar"
                   aria-hidden="true"
@@ -200,7 +207,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                   className="pointer-events-none absolute -top-1 w-7 h-[2px] rounded-full bg-[hsl(var(--gold))]"
                 />
               )}
-              <MoreHorizontal className={`w-5 h-5 mb-0.5 ${isMoreActive ? 'text-[hsl(var(--gold))]' : ''}`} />
+              <MoreHorizontal className={`w-5 h-5 mb-0.5 ${activeTab === 'more' ? 'text-[hsl(var(--gold))]' : ''}`} />
               <span>More</span>
             </button>
           </div>

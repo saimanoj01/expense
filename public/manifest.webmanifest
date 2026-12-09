@@ -2,6 +2,7 @@
   "name": "Nidhi",
   "short_name": "Nidhi",
   "description": "Calm personal finance, in your own Sheet.",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -8,7 +8,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   watchServiceWorkerUpdates(navigator.serviceWorker)
   const registerSw = () => {
     navigator.serviceWorker
-      .register(`${import.meta.env.BASE_URL}sw.js`)
+      .register(`${import.meta.env.BASE_URL}sw.js`, { updateViaCache: 'none' })
       .then(reg => attachRegistrationUpdates(reg, navigator.serviceWorker))
       .catch(() => {
         // Ignore registration failure in restricted webviews

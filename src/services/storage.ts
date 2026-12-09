@@ -1263,7 +1263,7 @@ export class GoogleSheetsAdapter implements StorageAdapter {
 
       let changed = false;
       for (const file of driveFiles) {
-        const projName = file.name.replace(/^(?:Nidhi|Nebula Expense)\s*-\s*/i, '').trim();
+        const projName = file.name.replace(/^(?:Nidhi|Nebula Expense)\s*-\s*/i, '').trim() || file.name;
         if (!localProjects.find(p => p.spreadsheetId === file.id)) {
           localProjects.push({
             id: file.id,

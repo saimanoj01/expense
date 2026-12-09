@@ -53,6 +53,10 @@ function offlineResponse() {
   });
 }
 
+function matchInShell(request) {
+  return caches.open(SHELL_CACHE).then(cache => cache.match(request));
+}
+
 function putInShell(request, response) {
   if (response && response.ok && response.type === 'basic') {
     const copy = response.clone();
@@ -62,11 +66,6 @@ function putInShell(request, response) {
       .catch(() => {});
   }
   return response;
-}
-
-function isShellNavigationUrl(url) {
-  const href = url.href.split('#')[0].split('?')[0];
-  return href === scopeUrl.toString() || href === INDEX_URL;
 }
 
 self.addEventListener('install', event => {
@@ -129,23 +128,13 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Network-first for HTML navigations so fresh builds deploy promptly, then cached shell,
-  // then the inline offline page. Never resolves to undefined.
+  // Network-first for HTML navigations so fresh builds load promptly, falling back to
+  // this worker's atomically precached INDEX_URL (never overwriting SHELL_CACHE with a
+  // future index.html whose hashed chunks belong to a newer build), then offline HTML.
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
-        .then(response => {
-          const type = (response && response.headers && response.headers.get('content-type')) || '';
-          if (response && response.ok && isShellNavigationUrl(url) && type.includes('text/html')) {
-            const copy = response.clone();
-            caches
-              .open(SHELL_CACHE)
-              .then(cache => cache.put(INDEX_URL, copy))
-              .catch(() => {});
-          }
-          return response;
-        })
-        .catch(() => caches.match(INDEX_URL).then(hit => hit || offlineResponse()))
+        .catch(() => matchInShell(INDEX_URL).then(hit => hit || offlineResponse()))
         .catch(() => offlineResponse())
     );
     return;
@@ -156,26 +145,28 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Hashed build assets (including React.lazy chunks): cache-first, then network.
+  // Hashed build assets (including React.lazy chunks): cache-first scoped to SHELL_CACHE.
   if (url.href.startsWith(ASSETS_PREFIX)) {
     event.respondWith(
-      caches
-        .match(request)
+      matchInShell(request)
         .then(hit => hit || fetch(request).then(response => putInShell(request, response)))
         .catch(() => Response.error())
     );
     return;
   }
 
-  // Other static files (manifest, icons): stale-while-revalidate.
+  // Other static files (manifest, icons): stale-while-revalidate scoped to SHELL_CACHE.
   event.respondWith(
-    caches
-      .match(request)
+    matchInShell(request)
       .then(cached => {
         const networkFetch = fetch(request)
           .then(response => putInShell(request, response))
           .catch(() => cached || Response.error());
-        return cached || networkFetch;
+        if (cached) {
+          event.waitUntil(networkFetch.catch(() => {}));
+          return cached;
+        }
+        return networkFetch;
       })
       .catch(() => Response.error())
   );

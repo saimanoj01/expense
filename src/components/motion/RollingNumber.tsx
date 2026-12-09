@@ -37,7 +37,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = ({
     <span
       role="img"
       aria-label={accessibleText}
-      className={`inline-flex items-baseline tabular-nums num ${className}`}
+      className={`inline-flex items-center tabular-nums num ${className}`}
     >
       {chars.map((char, idx) => {
         const posFromRight = chars.length - 1 - idx;
@@ -46,7 +46,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = ({
             <span
               key={`sep-${posFromRight}-${char}`}
               aria-hidden="true"
-              className="inline-block"
+              className="inline-flex items-center h-[1em] leading-[1em]"
             >
               {char}
             </span>
@@ -58,7 +58,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = ({
           <span
             key={`digit-${posFromRight}`}
             aria-hidden="true"
-            className="inline-block h-[1em] leading-[1em] overflow-hidden align-baseline"
+            className="inline-block h-[1em] leading-[1em] overflow-hidden"
           >
             <motion.span
               initial={false}

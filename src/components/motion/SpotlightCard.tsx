@@ -8,6 +8,7 @@ interface SpotlightButtonProps
   > {
   children: React.ReactNode;
   spotlightRadius?: number;
+  contentClassName?: string;
 }
 
 /**
@@ -17,6 +18,7 @@ interface SpotlightButtonProps
 export function SpotlightButton({
   children,
   className = '',
+  contentClassName = 'block w-full',
   spotlightRadius = 220,
   onPointerMove,
   onPointerEnter,
@@ -28,9 +30,7 @@ export function SpotlightButton({
   const mouseY = useMotionValue(0);
   const [hovered, setHovered] = useState(false);
 
-  const background = useMotionTemplate`radial-gradient(${spotlightRadius}px circle at ${mouseX}px ${mouseY}px, hsl(var(--gold) / ${
-    hovered && !prefersReduced ? 0.11 : 0
-  }), transparent 72%)`;
+  const background = useMotionTemplate`radial-gradient(${spotlightRadius}px circle at ${mouseX}px ${mouseY}px, hsl(var(--gold) / 0.11), transparent 72%)`;
 
   const handlePointerMove: React.PointerEventHandler<HTMLButtonElement> = e => {
     if (!prefersReduced && e.pointerType === 'mouse') {
@@ -68,9 +68,9 @@ export function SpotlightButton({
       <motion.span
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 transition-opacity duration-200 print:hidden"
-        style={{ background }}
+        style={{ background, opacity: hovered && !prefersReduced ? 1 : 0 }}
       />
-      <div className="relative z-10 w-full">{children}</div>
+      <span className={`relative z-10 w-full ${contentClassName}`}>{children}</span>
     </motion.button>
   );
 }

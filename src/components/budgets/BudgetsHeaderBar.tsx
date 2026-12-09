@@ -180,10 +180,6 @@ export const BudgetsHeaderBar: React.FC<BudgetsHeaderBarProps> = ({
 
       {/* Row 2: 3-Column KPI Strip + Reconciliation + Income/Runway Anchor */}
       <div className="relative overflow-hidden rounded-[12px] border border-border bg-card px-2.5 py-1.5 sm:px-4 sm:py-2.5 space-y-1">
-        <span
-          aria-hidden="true"
-          className="nidhi-gold-hairline pointer-events-none absolute inset-x-6 top-0 h-px print:hidden"
-        />
         <div className="grid grid-cols-3 gap-1.5 sm:gap-6 items-start">
           <div className="min-w-0">
             <span className="text-[10px] sm:text-label text-muted-foreground block truncate">
@@ -318,6 +314,10 @@ export const BudgetsHeaderBar: React.FC<BudgetsHeaderBarProps> = ({
             )}
           </div>
         )}
+        <span
+          aria-hidden="true"
+          className="nidhi-gold-hairline pointer-events-none absolute inset-x-6 top-0 h-px !mt-0 print:hidden"
+        />
       </div>
     </>
   );

@@ -252,10 +252,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               transition={{ duration: dur.micro, ease }}
               className="origin-top absolute left-2.5 right-2.5 top-[52px] z-50 rounded-[12px] bg-popover border border-border shadow-xl p-1.5 space-y-1 overflow-hidden"
             >
-              <span
-                aria-hidden="true"
-                className="nidhi-gold-hairline pointer-events-none absolute inset-x-3 top-0 h-px"
-              />
               <div className="px-2 py-1 text-eyebrow uppercase text-muted-foreground">
                 Workspaces
               </div>
@@ -304,6 +300,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 </div>
               )}
+              <span
+                aria-hidden="true"
+                className="nidhi-gold-hairline pointer-events-none absolute inset-x-3 top-0 h-px !mt-0"
+              />
             </motion.div>
           )}
         </AnimatePresence>

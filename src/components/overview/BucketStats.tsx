@@ -214,7 +214,8 @@ export const BucketStats: React.FC<BucketStatsProps> = ({
             type="button"
             data-testid={isOverview ? col.drillTestId : undefined}
             onClick={() => navigate(`#/month/${selectedMonth}/bucket/${col.route}`)}
-            className={`w-full min-h-[44px] p-2 rounded-[10px] bg-surface2/35 lg:bg-transparent hover:bg-surface2 transition-colors text-left flex flex-col items-start justify-between gap-1 focus-visible:ring-2 ring-ring/40 ring-offset-2 ring-offset-background ${
+            contentClassName="flex flex-col items-start justify-between gap-1 h-full"
+            className={`w-full min-h-[44px] p-2 rounded-[10px] bg-surface2/35 lg:bg-transparent hover:bg-surface2 transition-colors text-left focus-visible:ring-2 ring-ring/40 ring-offset-2 ring-offset-background ${
               col.isInflow
                 ? 'col-span-2 lg:col-span-1 lg:border-r lg:border-border/60 lg:rounded-r-none lg:pr-3'
                 : ''

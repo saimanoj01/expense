@@ -117,78 +117,105 @@ function fakeContainer(controller) {
   };
 }
 
-test('swUpdateCore: watchControllerChanges stays silent on first install and announces controlled updates once', () => {
+test('swUpdateCore: watchControllerChanges stays silent on first install and announces distinct controlled swaps', () => {
   let count = 0;
   const fresh = fakeContainer(null);
   watchControllerChanges(fresh, () => {
     count += 1;
   });
+  fresh.controller = { id: 'sw-v1' };
   fresh.fire(); // first install
   assert.equal(count, 0);
+  fresh.controller = { id: 'sw-v2' };
   fresh.fire(); // subsequent swap
   assert.equal(count, 1);
-  fresh.fire(); // duplicate
+  fresh.fire(); // duplicate event for same controller
   assert.equal(count, 1);
+  fresh.controller = { id: 'sw-v3' };
+  fresh.fire(); // another deploy on long-lived tab
+  assert.equal(count, 2);
 
   let controlledCount = 0;
   const controlled = fakeContainer({ id: 'old-sw' });
   watchControllerChanges(controlled, () => {
     controlledCount += 1;
   });
+  controlled.controller = { id: 'new-sw' };
   controlled.fire();
   controlled.fire();
   assert.equal(controlledCount, 1);
 });
 
-test('swUpdateCore: watchWaitingWorker notifies once when updated worker finishes installing', () => {
+test('swUpdateCore: watchWaitingWorker handles pre-existing waiting worker and subsequent updatefound deploys', () => {
   const regTarget = new EventTarget();
-  const workerTarget = new EventTarget();
-  const installingWorker = {
-    state: 'installing',
-    posted: [],
-    postMessage(msg) {
-      this.posted.push(msg);
-    },
-    addEventListener: (type, fn) => workerTarget.addEventListener(type, fn),
+  const initialWaiting = {
+    state: 'installed',
+    postMessage() {},
+    addEventListener() {},
   };
 
   const registration = {
-    waiting: null,
-    installing: installingWorker,
+    waiting: initialWaiting,
+    installing: null,
     addEventListener: (type, fn) => regTarget.addEventListener(type, fn),
   };
 
   const readyWorkers = [];
   watchWaitingWorker(registration, () => true, w => readyWorkers.push(w));
+  assert.equal(readyWorkers.length, 1);
+  assert.equal(readyWorkers[0], initialWaiting);
+
+  // Subsequent deploy on the same long-lived tab still notifies once
+  const workerTarget = new EventTarget();
+  const nextWorker = {
+    state: 'installing',
+    postMessage() {},
+    addEventListener: (type, fn) => workerTarget.addEventListener(type, fn),
+  };
+  registration.installing = nextWorker;
   regTarget.dispatchEvent(new Event('updatefound'));
-  installingWorker.state = 'installed';
-  registration.waiting = installingWorker;
+  nextWorker.state = 'installed';
+  registration.waiting = nextWorker;
   workerTarget.dispatchEvent(new Event('statechange'));
   workerTarget.dispatchEvent(new Event('statechange'));
 
-  assert.equal(readyWorkers.length, 1);
-  assert.equal(readyWorkers[0], installingWorker);
+  assert.equal(readyWorkers.length, 2);
+  assert.equal(readyWorkers[1], nextWorker);
 });
 
-test('swUpdateCore: announceWhenIdle defers while a modal dialog is open and notifies once closed', () => {
+test('swUpdateCore: announceWhenIdle defers while a modal dialog is open, supports cancellation, and notifies once closed', () => {
   let dialogOpen = true;
   const timers = [];
+  let cleared = 0;
   let notified = 0;
   const deps = {
     isDialogOpen: () => dialogOpen,
     notify: () => {
       notified += 1;
     },
-    setTimeout: (fn, ms) => timers.push({ fn, ms }),
+    setTimeout: (fn, ms) => {
+      const handle = { fn, ms };
+      timers.push(handle);
+      return handle;
+    },
+    clearTimeout: () => {
+      cleared += 1;
+    },
     retryMs: 2000,
   };
 
-  announceWhenIdle(deps);
+  const cancelFirst = announceWhenIdle(deps);
   assert.equal(notified, 0);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, 2000);
+  cancelFirst();
+  assert.equal(cleared, 1);
+  timers.shift().fn(); // cancelled callback is a no-op
+  assert.equal(notified, 0);
 
-  timers.shift().fn();
+  announceWhenIdle(deps);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 2000);
+  timers.shift().fn(); // still open -> re-schedules
   assert.equal(notified, 0);
   assert.equal(timers.length, 1);
 
@@ -223,12 +250,23 @@ test('swUpdateCore: throttled update check fires at most once per 30-minute inte
   assert.equal(checks, 1);
 });
 
-test('PWA assets: manifest.webmanifest, PNG icons, and public/sw.js satisfy Android installability criteria', () => {
+function readPngDimensions(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.deepEqual(buf.subarray(0, 8), pngMagic, `Invalid PNG header for ${filePath}`);
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+test('PWA assets: manifest.webmanifest, PNG icons (with exact dimensions), and public/sw.js satisfy Android installability criteria', () => {
   const manifestPath = path.join(repoRoot, 'public/manifest.webmanifest');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
   assert.equal(manifest.name, 'Nidhi');
   assert.equal(manifest.short_name, 'Nidhi');
+  assert.equal(manifest.id, './');
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.start_url, './');
   assert.equal(manifest.scope, './');
@@ -244,23 +282,25 @@ test('PWA assets: manifest.webmanifest, PNG icons, and public/sw.js satisfy Andr
   assert.equal(has512Any, true);
   assert.equal(has512Maskable, true);
 
-  // Verify every icon file referenced by manifest exists and has a valid PNG magic header
-  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  // Verify every icon file referenced by manifest exists and matches declared PNG dimensions
   for (const icon of manifest.icons) {
     const file = path.join(repoRoot, 'public', icon.src.replace(/^\.\//, ''));
     assert.equal(fs.existsSync(file), true, `Missing icon ${file}`);
-    const header = fs.readFileSync(file).subarray(0, 8);
-    assert.deepEqual(header, pngMagic, `Invalid PNG header for ${file}`);
+    const [expectedW, expectedH] = icon.sizes.split('x').map(Number);
+    const dims = readPngDimensions(file);
+    assert.deepEqual(dims, { width: expectedW, height: expectedH });
   }
 
-  // Verify apple-touch-icon exists and is a valid PNG
+  // Verify apple-touch-icon exists and is 180x180 PNG
   const appleIcon = path.join(repoRoot, 'public/apple-touch-icon.png');
   assert.equal(fs.existsSync(appleIcon), true);
-  assert.deepEqual(fs.readFileSync(appleIcon).subarray(0, 8), pngMagic);
+  assert.deepEqual(readPngDimensions(appleIcon), { width: 180, height: 180 });
 
-  // Verify public/sw.js retains placeholders and Nidhi offline screen
+  // Verify public/sw.js retains placeholders, scopes cache matches, and has Nidhi offline screen
   const swSource = fs.readFileSync(path.join(repoRoot, 'public/sw.js'), 'utf8');
   assert.ok(swSource.includes(PRECACHE_PLACEHOLDER));
   assert.ok(swSource.includes(BUILD_ID_PLACEHOLDER));
   assert.ok(swSource.includes("You're offline · Nidhi"));
+  assert.ok(swSource.includes('matchInShell('));
+  assert.ok(!swSource.includes('caches.match('));
 });
