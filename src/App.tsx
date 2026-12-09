@@ -9,7 +9,7 @@ import { getCurrentLocalMonth } from './utils/navigation';
 import { getLocalTodayDate, isRefundTransaction } from './utils/metrics';
 import { bucketSource, deriveCategoryBucket, suggestSpendingBucket } from './utils/categorizer';
 import { cleanBudgetsForSave } from './utils/budgetPlanning';
-import { Transaction, SpendingBucket, Category, Project, MonthlyLock, DEFAULT_CATEGORIES } from './services/storage';
+import { Transaction, SpendingBucket, Category, Project, MonthlyLock, IngestState, DEFAULT_CATEGORIES } from './services/storage';
 import { NavigationProvider } from './context/NavigationContext';
 import { PageHeader } from './components/layout/PageHeader';
 import { Sidebar } from './components/layout/Sidebar';
@@ -21,6 +21,8 @@ import {
   buildWorkspaceSnapshot,
   clearWorkspaceData,
   downloadWorkspaceSnapshotJson,
+  isSyncTimestampStale,
+  resolveLatestSyncAt,
   slugifyWorkspaceName,
   triggerFileDownload,
 } from './utils/workspacePortability';
@@ -128,7 +130,10 @@ function MainRouter({
 }: MainRouterProps) {
   const { currentRoute, direction } = useNavigation();
   const reducedMotion = useReducedMotion();
-  const routeKey = `${currentRoute.view}:${currentRoute.bucketId ?? ''}:${currentRoute.categoryId ?? ''}`;
+  const routeKey =
+    currentRoute.view === 'transactions'
+      ? 'transactions'
+      : `${currentRoute.view}:${currentRoute.bucketId ?? ''}:${currentRoute.categoryId ?? ''}`;
   const headerNode = (
     <PageHeader
       selectedMonth={currentRoute.month || txnHooks.selectedMonth}
@@ -581,14 +586,14 @@ function AppInner() {
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [ingestState, setIngestState] = useState<IngestState | null>(null);
   const refreshSeqRef = useRef(0);
   const hiddenSinceRef = useRef<number | null>(null);
 
   // Reset shadow categories & sync metadata immediately on workspace switch
   useEffect(() => {
     setCategories([]);
-    setLastSyncAt(null);
+    setIngestState(null);
   }, [activeProject?.id]);
 
   // Hooks
@@ -621,7 +626,7 @@ function AppInner() {
       const throwOnError = Boolean(options?.forceRemote);
       const ingestPromise =
         typeof storageAdapter.getIngestState === 'function'
-          ? storageAdapter.getIngestState(projectId).catch(() => null)
+          ? storageAdapter.getIngestState(projectId).catch(() => undefined)
           : Promise.resolve(null);
       const locksPromise = storageAdapter.getLocks(projectId).catch(err => {
         console.error(err);
@@ -636,17 +641,8 @@ function AppInner() {
       ]);
       if (refreshSeqRef.current !== seq) return;
       if (fetchedLocks) setLocks(fetchedLocks);
-      if (fetchedIngest) {
-        const sourceTimes = Object.values(fetchedIngest.sources || {})
-          .map(s => s?.lastSyncAt)
-          .filter((v): v is string => typeof v === 'string' && v.length > 0);
-        const runTimes = (fetchedIngest.recentRuns || [])
-          .map(r => r?.timestamp)
-          .filter((v): v is string => typeof v === 'string' && v.length > 0);
-        const allTimes = [...sourceTimes, ...runTimes]
-          .filter(t => Number.isFinite(Date.parse(t)))
-          .sort((a, b) => Date.parse(a) - Date.parse(b));
-        setLastSyncAt(allTimes.length > 0 ? allTimes[allTimes.length - 1] : null);
+      if (fetchedIngest !== undefined) {
+        setIngestState(fetchedIngest);
       }
       if (options?.forceRemote && !options?.silent) {
         showToast('Workspace synced');
@@ -663,12 +659,12 @@ function AppInner() {
     }
   };
 
-  const isSyncStale = Boolean(
-    !isMockMode &&
-      lastSyncAt &&
-      Number.isFinite(Date.parse(lastSyncAt)) &&
-      Date.now() - Date.parse(lastSyncAt) > 36 * 60 * 60 * 1000
+  const lastSyncAt = useMemo(
+    () => resolveLatestSyncAt(ingestState, txnHooks.transactions),
+    [ingestState, txnHooks.transactions]
   );
+
+  const isSyncStale = !isMockMode && isSyncTimestampStale(lastSyncAt);
 
   // Auto-refresh from Google Sheets when returning to a tab hidden for >60s
   useEffect(() => {

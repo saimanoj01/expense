@@ -48,6 +48,8 @@ import {
   clearWorkspaceData,
   computeWorkspaceHygieneReport,
   downloadWorkspaceSnapshotJson,
+  formatLocalIsoDateFromTimestamp,
+  isSyncTimestampStale,
   parseAndValidateWorkspaceSnapshot,
   restoreWorkspaceSnapshot,
   slugifyWorkspaceName,
@@ -166,6 +168,7 @@ export function SettingsView({
       }),
     [transactions, categories, locks, duplicateTxnIds, ingestState]
   );
+  const lastSyncLocalDate = formatLocalIsoDateFromTimestamp(hygiene.syncSummary.lastSyncAt);
 
   const topLevelCategories = useMemo(
     () => categories.filter(c => !c.parentId),
@@ -675,10 +678,18 @@ export function SettingsView({
                 : 'Manual / CSV only'}
             </strong>
           </span>
-          <span>
+          <span
+            title={
+              lastSyncLocalDate &&
+              hygiene.dateSpan.lastDate &&
+              hygiene.dateSpan.lastDate > lastSyncLocalDate
+                ? `Ingest metadata last recorded ${lastSyncLocalDate} (latest transaction ${hygiene.dateSpan.lastDate})`
+                : hygiene.syncSummary.lastSyncAt || undefined
+            }
+          >
             Tombstones: <strong className="text-foreground font-medium">{hygiene.syncSummary.tombstoneCount}</strong>
-            {hygiene.syncSummary.lastSyncAt
-              ? ` · Last sync ${hygiene.syncSummary.lastSyncAt.slice(0, 10)}`
+            {lastSyncLocalDate
+              ? ` · Last sync ${lastSyncLocalDate}`
               : ''}
           </span>
         </div>
@@ -710,6 +721,21 @@ export function SettingsView({
             </button>
           )}
         </div>
+
+        {!isMockMode && isSyncTimestampStale(hygiene.syncSummary.lastSyncAt) && lastSyncLocalDate && (
+          <div
+            data-testid="sync-health-stale-notice"
+            className="px-3 py-2 rounded-[10px] bg-warning/10 border border-warning/25 text-warning text-label flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              {hygiene.dateSpan.lastDate &&
+              hygiene.dateSpan.lastDate > lastSyncLocalDate
+                ? `Ingest metadata last recorded ${lastSyncLocalDate}, while transactions exist through ${hygiene.dateSpan.lastDate}. Ensure scheduled ingestion tasks update __meta_ingest_state__ and meta.ingestedAt.`
+                : `Last recorded automated sync was ${lastSyncLocalDate} (>36h ago).`}
+            </span>
+          </div>
+        )}
 
         {/* Recent Runs Table */}
         <div className="space-y-2">

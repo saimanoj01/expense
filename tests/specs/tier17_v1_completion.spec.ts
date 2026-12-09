@@ -499,12 +499,45 @@ test.describe('Tier 17: v1 Completion — Trends, Data Store Portability, Report
     await expect(page.getByTestId('bucket-total-spent')).toContainText('$350');
     await expect(page.getByTestId('level2-bucket-view')).not.toContainText('$2,200');
 
-    // Clicking Housing inside Non-monthly appends ?fromBucket=non-monthly and returns to Non-monthly on back click (DRL-03, G8)
+    // Clicking Housing inside Non-monthly appends ?fromBucket=non-monthly and scopes Level 3 to ONLY the $350 Non-monthly transaction
     await page.getByTestId('category-row-housing').click();
     await expect(page).toHaveURL(/#\/month\/2026-11\/category\/housing\?fromBucket=non-monthly/);
     await expect(page.getByTestId('back-to-bucket-btn')).toContainText('Non-monthly');
+    await expect(page.getByTestId('category-total-spent')).toContainText('$350');
+    await expect(page.getByTestId('level3-category-view')).not.toContainText('$2,200');
+    await expect(page.getByTestId('category-txn-tx-nov-nonmonthly-override')).toBeVisible();
+    await expect(page.getByTestId('category-txn-tx-nov-rent')).toHaveCount(0);
+
+    // "Open in Transactions" from a bucket-scoped category preserves ?bucket=non-monthly
+    await page.getByTestId('view-category-ledger-btn').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/housing\/transactions\?bucket=non-monthly/);
+    await expect(page.getByTestId('level4-transactions-workspace')).toContainText('Annual Lease Renewal Fee');
+    await expect(page.getByTestId('level4-transactions-workspace')).not.toContainText('Bilt Rent');
+
+    // Breadcrumb back to Housing keeps ?fromBucket=non-monthly, and "View all Housing ($2,550)" removes bucket scope
+    await page.getByTestId('breadcrumb-item-category-housing').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/housing\?fromBucket=non-monthly/);
+    await expect(page.getByTestId('view-all-category-buckets-btn')).toContainText('View all Housing ($2,550)');
+    await page.getByTestId('view-all-category-buckets-btn').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/housing$/);
+    await expect(page.getByTestId('category-total-spent')).toContainText('$2,550');
+    await expect(page.getByTestId('category-txn-tx-nov-rent')).toBeVisible();
+    await expect(page.getByTestId('category-txn-tx-nov-nonmonthly-override')).toBeVisible();
+
+    // Returning via Non-monthly -> Housing -> back-to-bucket-btn still returns to Non-monthly (DRL-03, G8)
+    await page.goto('/#/month/2026-11/bucket/non-monthly');
+    await page.getByTestId('category-row-housing').click();
     await page.getByTestId('back-to-bucket-btn').click();
     await expect(page).toHaveURL(/#\/month\/2026-11\/bucket\/non-monthly/);
+
+    // Fixed Commitments -> Housing shows ONLY the $2,200 Fixed transaction (not the $350 Non-monthly one)
+    await page.goto('/#/month/2026-11/bucket/fixed');
+    await page.getByTestId('category-row-housing').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/housing\?fromBucket=fixed/);
+    await expect(page.getByTestId('category-total-spent')).toContainText('$2,200');
+    await expect(page.getByTestId('category-txn-tx-nov-rent')).toBeVisible();
+    await expect(page.getByTestId('category-txn-tx-nov-nonmonthly-override')).toHaveCount(0);
+    await expect(page.getByTestId('view-all-category-buckets-btn')).toContainText('View all Housing ($2,550)');
 
     // 2. Shopping Level 3 shows sub-category rollup ($240 net of $60 refund) + clickable Where merchant
     await page.goto('/#/month/2026-11/category/shopping');
@@ -590,5 +623,194 @@ test.describe('Tier 17: v1 Completion — Trends, Data Store Portability, Report
         expect(audit.shimCount, `Forbidden shim on ${r} at ${vp.width}px`).toBe(0);
       }
     }
+  });
+
+  test('6. Bucket-Scoped Drilldown Parity: Entertainment-in-Fixed, Where Merchant Links, L4 Breadcrumb Sync, Variable Canonical Crumb & Income Pill Guard', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await seedV1Workspace(page, {
+      mockSession: 'true',
+      theme: 'dark',
+      projects: [{ id: 'p-ent', name: 'Entertainment Parity' }],
+      activeProjectId: 'p-ent',
+      // Minimal custom category list so DEFAULT_CATEGORIES (including entertainment-subs -> fixed) must be merged in all views
+      categories: {
+        'p-ent': [{ id: 'custom-note', name: 'Custom Note', emoji: '📝', color: '#0B79A8' }],
+      },
+      budgets: {
+        'p-ent': [{ category: 'entertainment', amount: 100 }],
+      },
+      transactions: {
+        'p-ent': [
+          {
+            id: 'tx-ent-inc',
+            date: '2026-11-01',
+            amount: 5000,
+            type: 'income',
+            category: 'income',
+            description: 'Monthly Payroll',
+            notes: '',
+            labels: [],
+            hash: 'h-ent-inc',
+          },
+          {
+            id: 'tx-ent-sub',
+            date: '2026-11-05',
+            amount: 23,
+            type: 'expense',
+            category: 'entertainment',
+            subCategory: 'entertainment-subs',
+            description: 'Netflix Streaming',
+            notes: '',
+            labels: [],
+            hash: 'h-ent-sub',
+          },
+          {
+            id: 'tx-ent-var',
+            date: '2026-11-08',
+            amount: 40,
+            type: 'expense',
+            category: 'entertainment',
+            subCategory: 'entertainment-movies',
+            spendingBucket: 'flexible',
+            description: 'AMC Theatres',
+            notes: '',
+            labels: [],
+            hash: 'h-ent-var',
+          },
+          {
+            id: 'tx-ent-blank',
+            date: '2026-11-09',
+            amount: 15,
+            type: 'expense',
+            category: '',
+            spendingBucket: 'flexible',
+            description: 'Blank Category Charge',
+            notes: '',
+            labels: [],
+            hash: 'h-ent-blank',
+          },
+          {
+            id: 'tx-ent-coffee',
+            date: '2026-11-10',
+            amount: 12,
+            type: 'expense',
+            category: 'Coffee Shops',
+            spendingBucket: 'flexible',
+            description: 'Sightglass Espresso',
+            notes: '',
+            labels: [],
+            hash: 'h-ent-coffee',
+          },
+        ],
+      },
+    });
+
+    // 1. Entertainment-in-Fixed ($23 via entertainment-subs): hides $100 Variable budget off-home-bucket
+    await page.goto('/#/month/2026-11/bucket/fixed');
+    await expect(page.getByTestId('level2-bucket-view')).toBeVisible();
+    await expect(page.getByTestId('category-row-entertainment')).toContainText('$23');
+    await expect(page.getByTestId('category-row-entertainment')).not.toContainText('$100');
+
+    await page.getByTestId('category-row-entertainment').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\?fromBucket=fixed/);
+    await expect(page.getByTestId('category-total-spent')).toContainText('$23');
+    await expect(page.getByTestId('level3-category-view')).not.toContainText('left of');
+    await expect(page.getByTestId('level3-category-view')).not.toContainText('over');
+    await expect(page.getByTestId('level3-category-view')).not.toContainText('$100');
+    await expect(page.getByTestId('category-txn-tx-ent-sub')).toBeVisible();
+    await expect(page.getByTestId('category-txn-tx-ent-var')).toHaveCount(0);
+    await expect(page.getByTestId('view-all-category-buckets-btn')).toContainText(
+      'View all Entertainment ($63)'
+    );
+
+    // 2. Clicking bucket-scoped "Where" merchant link carries &bucket=fixed
+    await page.getByTestId('category-merchant-btn-0').click();
+    await expect(page).toHaveURL(/#\/transactions\?month=2026-11.*bucket=fixed.*cat=entertainment.*q=Netflix/);
+    await expect(page.getByTestId('level4-transactions-workspace')).toContainText('Netflix Streaming');
+    await expect(page.getByTestId('level4-transactions-workspace')).not.toContainText('AMC Theatres');
+
+    // 3. Scoped L4 category ledger shows Fixed breadcrumb + scoped count Transactions (1)
+    await page.goto('/#/month/2026-11/category/entertainment?fromBucket=fixed');
+    await page.getByTestId('view-category-ledger-btn').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\/transactions\?bucket=fixed/);
+    await expect(page.getByTestId('breadcrumb-item-bucket-fixed')).toBeVisible();
+    await expect(page.getByTestId('breadcrumb-item-category-transactions-entertainment')).toContainText(
+      'Transactions (1)'
+    );
+    await expect(page.getByTestId('level4-transactions-workspace')).toContainText('Netflix Streaming');
+    await expect(page.getByTestId('level4-transactions-workspace')).not.toContainText('AMC Theatres');
+
+    // 4. Clearing the bucket filter chip on L4 immediately updates breadcrumbs and Escape back-nav target
+    await page.getByRole('button', { name: 'Clear bucket filter' }).click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\/transactions$/);
+    await expect(page.getByTestId('breadcrumb-item-bucket-variable')).toBeVisible();
+    await expect(page.getByTestId('breadcrumb-item-category-transactions-entertainment')).toContainText(
+      'Transactions (2)'
+    );
+    await expect(page.getByTestId('level4-transactions-workspace')).toContainText('Netflix Streaming');
+    await expect(page.getByTestId('level4-transactions-workspace')).toContainText('AMC Theatres');
+    await page.keyboard.press('Escape');
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment$/);
+    await expect(page.getByTestId('category-total-spent')).toContainText('$63');
+    await expect(page.getByTestId('level3-category-view')).toContainText('$37 left of $100');
+
+    // 5. Switching bucket pill on L4 (Fixed -> Variable) updates breadcrumbs and Escape lands on ?fromBucket=variable
+    await page.goto('/#/month/2026-11/category/entertainment/transactions?bucket=fixed');
+    await expect(page.getByTestId('breadcrumb-item-bucket-fixed')).toBeVisible();
+    await page.getByTestId('kpi-flexible-spent').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\/transactions\?bucket=flexible/);
+    await expect(page.getByTestId('breadcrumb-item-bucket-variable')).toBeVisible();
+    await expect(page.getByTestId('breadcrumb-item-category-transactions-entertainment')).toContainText(
+      'Transactions (1)'
+    );
+    await expect(page.getByTestId('level4-transactions-workspace')).toContainText('AMC Theatres');
+    await expect(page.getByTestId('level4-transactions-workspace')).not.toContainText('Netflix Streaming');
+    await page.keyboard.press('Escape');
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\?fromBucket=variable/);
+
+    // 6. Variable bucket -> L3 (shows $100 home-bucket budget!) -> L4 (?bucket=flexible) -> Variable breadcrumb returns to /bucket/variable
+    await page.goto('/#/month/2026-11/bucket/variable');
+    await expect(page.getByTestId('category-row-entertainment')).toContainText('$40');
+    await page.getByTestId('category-row-entertainment').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\?fromBucket=variable/);
+    await expect(page.getByTestId('category-total-spent')).toContainText('$40');
+    await expect(page.getByTestId('level3-category-view')).toContainText('$60 left of $100');
+    await expect(page.getByTestId('breadcrumb-item-bucket-variable')).toBeVisible();
+
+    await page.getByTestId('view-category-ledger-btn').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\/transactions\?bucket=flexible/);
+    await expect(page.getByTestId('breadcrumb-item-bucket-variable')).toBeVisible();
+    await expect(page.getByTestId('breadcrumb-item-bucket-flexible')).toHaveCount(0);
+    await page.getByTestId('breadcrumb-item-bucket-variable').locator('button').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/bucket\/variable$/);
+
+    // 7. L4 ?bucket=income must NOT create an Income bucket breadcrumb or Escape to ?fromBucket=income
+    await page.goto('/#/month/2026-11/category/entertainment/transactions');
+    await page.getByTestId('kpi-total-income').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment\/transactions\?bucket=income/);
+    await expect(page.getByTestId('breadcrumb-item-bucket-income')).toHaveCount(0);
+    await expect(page.getByTestId('breadcrumb-item-bucket-variable')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/entertainment$/);
+
+    // 8. Blank-category row rolls into Misc across Level 3, Level 4 ledger, and Level 4 breadcrumb count (P2-1)
+    await page.goto('/#/month/2026-11/category/misc');
+    await expect(page.getByTestId('category-total-spent')).toContainText('$15');
+    await expect(page.getByTestId('category-txn-tx-ent-blank')).toBeVisible();
+    await page.getByTestId('view-category-ledger-btn').click();
+    await expect(page).toHaveURL(/#\/month\/2026-11\/category\/misc\/transactions$/);
+    await expect(page.getByTestId('breadcrumb-item-category-transactions-misc')).toContainText(
+      'Transactions (1)'
+    );
+    await expect(page.getByTestId('level4-transactions-workspace')).toContainText('Blank Category Charge');
+
+    // 9. Unknown custom category ("Coffee Shops") preserves original casing in Level 3 header and breadcrumb (P2-4)
+    await page.goto('/#/month/2026-11/bucket/variable');
+    await expect(page.getByTestId('category-row-coffee shops')).toContainText('Coffee Shops');
+    await page.getByTestId('category-row-coffee shops').click();
+    await expect(page.getByTestId('level3-category-view').locator('h2')).toHaveText('Coffee Shops');
+    await expect(page.getByTestId('breadcrumb-item-category-coffee shops')).toContainText('Coffee Shops');
   });
 });

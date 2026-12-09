@@ -198,6 +198,35 @@ test('ledgerUrlSync parses, resets absent ghost filters, preserves category dril
     '#/transactions?month=2026-11'
   );
 
+  // Bucket-scoped Level 4 category drilldown parses both ?bucket= and ?fromBucket=
+  const bucketScopedCategoryState = parseLedgerUrlState(
+    '#/month/2026-11/category/entertainment/transactions?bucket=fixed',
+    { isCategoryTransactions: true, initialCategoryId: 'entertainment' }
+  );
+  assert.equal(bucketScopedCategoryState.cat, 'entertainment');
+  assert.equal(bucketScopedCategoryState.bucket, 'fixed');
+
+  const fromBucketCategoryState = parseLedgerUrlState(
+    '#/month/2026-11/category/entertainment/transactions?fromBucket=fixed',
+    { isCategoryTransactions: true, initialCategoryId: 'entertainment' }
+  );
+  assert.equal(fromBucketCategoryState.cat, 'entertainment');
+  assert.equal(fromBucketCategoryState.bucket, 'fixed');
+
+  // `bucket` takes precedence over `fromBucket` when both are present
+  const bucketWinsState = parseLedgerUrlState(
+    '#/month/2026-11/category/entertainment/transactions?fromBucket=fixed&bucket=variable',
+    { isCategoryTransactions: true, initialCategoryId: 'entertainment' }
+  );
+  assert.equal(bucketWinsState.bucket, 'flexible');
+
+  // `?bucket=income` parses as income filter in ledger state
+  const incomeFilterState = parseLedgerUrlState(
+    '#/month/2026-11/category/entertainment/transactions?bucket=income',
+    { isCategoryTransactions: true, initialCategoryId: 'entertainment' }
+  );
+  assert.equal(incomeFilterState.bucket, 'income');
+
   // MonthSwitcher preserves active ledger filters while dropping day-of-month
   assert.equal(
     preserveLedgerParamsOnMonthSwitch(

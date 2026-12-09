@@ -48,6 +48,7 @@ const {
   findMatchingDuplicateTransaction,
   isRecentlyIngested24h,
   isOrphanPendingTransaction,
+  computeOverviewTriageCounts,
 } = await import('../../src/utils/transactionTaxonomy.ts');
 const { resolveTransactionReview } = await import(
   '../../src/services/ingestion/transactionIngestService.ts'
@@ -481,4 +482,58 @@ test('P2-10: isOrphanPendingTransaction enforces exact >7 calendar days and getE
   };
   assert.equal(getEffectiveReviewReason(mixedReason, false), 'duplicate');
 });
+
+test('P2-11: computeOverviewTriageCounts strictly scopes review and orphan-pending counts to selectedMonth (no cross-month leakage)', () => {
+  const today = '2026-11-20';
+  const dupIds = new Set(['oct-dup-1', 'oct-dup-2', 'nov-dup-1', 'nov-dup-2']);
+  const txns = [
+    // Oct 2026: 1 explicit review, 2 duplicate-flagged, 1 stale pending (>7d)
+    { id: 'oct-rev', date: '2026-10-05', type: 'expense', labels: ['needs-review'] },
+    { id: 'oct-dup-1', date: '2026-10-08', type: 'expense', labels: [] },
+    { id: 'oct-dup-2', date: '2026-10-08', type: 'expense', labels: [] },
+    { id: 'oct-orphan', date: '2026-10-10', type: 'expense', labels: [], meta: { provisional: true } },
+    // Sep 2026: 1 unresolved meta.review transfer, 1 stale pending (>7d)
+    { id: 'sep-rev', date: '2026-09-12', type: 'transfer', labels: [], meta: { review: { reason: 'amount-mismatch' } } },
+    { id: 'sep-orphan', date: '2026-09-01', type: 'expense', labels: [], meta: { provisional: true } },
+    // Nov 2026: 1 clean settled, 1 fresh pending (<=7d), 2 duplicate-flagged, 1 stale pending (>7d)
+    { id: 'nov-clean', date: '2026-11-18', type: 'expense', labels: [], meta: { provisional: false } },
+    { id: 'nov-fresh-pending', date: '2026-11-15', type: 'expense', labels: [], meta: { provisional: true } },
+    { id: 'nov-dup-1', date: '2026-11-04', type: 'expense', labels: [] },
+    { id: 'nov-dup-2', date: '2026-11-04', type: 'expense', labels: [] },
+    { id: 'nov-orphan', date: '2026-11-02', type: 'expense', labels: [], meta: { provisional: true } },
+    // Dec 2026: clean month only
+    { id: 'dec-clean', date: '2026-12-01', type: 'expense', labels: [] },
+  ];
+
+  // Clean month (2026-12): zero review and zero orphan-pending leaked from other months
+  assert.deepEqual(computeOverviewTriageCounts(txns, '2026-12', dupIds, today), {
+    reviewCount: 0,
+    orphanPendingCount: 0,
+  });
+
+  // Nov 2026: only Nov's 2 duplicate-flagged items + 1 stale pending (>7d); fresh pending <=7d excluded
+  assert.deepEqual(computeOverviewTriageCounts(txns, '2026-11', dupIds, today), {
+    reviewCount: 2,
+    orphanPendingCount: 1,
+  });
+
+  // Oct 2026: only Oct's 3 flagged items + 1 stale pending
+  assert.deepEqual(computeOverviewTriageCounts(txns, '2026-10', dupIds, today), {
+    reviewCount: 3,
+    orphanPendingCount: 1,
+  });
+
+  // Sep 2026: includes flagged transfer + Sep stale pending
+  assert.deepEqual(computeOverviewTriageCounts(txns, '2026-09', dupIds, today), {
+    reviewCount: 1,
+    orphanPendingCount: 1,
+  });
+
+  // All Time: aggregates across all months
+  assert.deepEqual(computeOverviewTriageCounts(txns, 'all', dupIds, today), {
+    reviewCount: 6,
+    orphanPendingCount: 3,
+  });
+});
+
 

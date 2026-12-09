@@ -91,7 +91,7 @@ export function parseLedgerUrlState(
   const qIdx = hash.indexOf('?');
   const params = new URLSearchParams(qIdx !== -1 ? hash.slice(qIdx + 1) : '');
 
-  const bucket = normalizeBucketParam(params.get('bucket'));
+  const bucket = normalizeBucketParam(params.get('bucket') || params.get('fromBucket'));
   const type = normalizeTypeParam(params.get('type'));
 
   const rawCat = (params.get('cat') || params.get('category'))?.trim() || null;

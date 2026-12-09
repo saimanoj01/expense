@@ -5,6 +5,7 @@ export interface NavigationContextType {
   currentRoute: AppRoute;
   breadcrumbs: BreadcrumbItem[];
   navigate: (target: AppRoute | string) => void;
+  replaceHash: (nextHash: string) => void;
   goBack: () => void;
   canGoBack: boolean;
   direction: number;

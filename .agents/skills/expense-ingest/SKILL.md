@@ -51,6 +51,7 @@ Always pull the **last 7 days (`T-7` to `Today`)** from Google Wallet and compar
 ### 2. Bilt Card (Raw Plaid `/transactions/sync` JSON)
 - Map `added` and `modified` items to `op: 'upsert'` (`externalId: tx.transaction_id`, `supersedesExternalId: tx.pending_transaction_id ?? undefined`, `date: tx.authorized_date || tx.date`, `description: tx.name`, `merchant: tx.merchant_name ?? undefined`, `amount: tx.amount`).
 - Map `removed` items to `op: 'remove'` (`externalId: removedTx.transaction_id`).
+- Prefer `ingest_transactions.py --source bilt-plaid` (or, if writing directly via `gsheets`, follow the Mandatory Sync Metadata Contract below).
 
 ### 3. Amazon Store Card via Gmail (`sourceId: 'amazon-synchrony'` + `sourceId: 'amazon-email'`)
 
@@ -75,6 +76,37 @@ Because Plaid cannot connect to Synchrony Bank's Amazon Store Card, ingest it re
    - **`amazon-email` → `amazon-synchrony` (reverse order & multi-shipment safe)**: Split groups are keyed per shipment (`externalIds["amazon-email"]` stripped of `#split-N`), so each Synchrony shipment charge claims its exact shipment without duplicating.
    - **Bank Settlement Safety**: `enrichOnly` and email rows can **only** enrich via Step 4a — they never mark a pending Google Wallet row settled or apply restaurant tip drift.
    - **Idempotency**: Gmail API message IDs (`syf-email-<id>`, `amzn-<orderId>-<id>`) and same-source `orderId` + amount checks make 7–8 day rolling Gmail lookbacks 100% idempotent. If `parse_amazon_gmail.py` warns about a `nextPageToken`, paginate `gmail readonly read --page-token <TOKEN>` so no emails are truncated.
+
+---
+
+## Mandatory Sync Metadata & Provenance Contract (All Ingestion Paths)
+
+**Applies to EVERY ingestion path** — Google Wallet (`gpay-plaid`), Amazon Store Card / Order Emails (`amazon-email`), Amazon Synchrony (`amazon-synchrony`), Bilt (`bilt-plaid`), and **any scheduled Gemini task or ad-hoc script writing to Google Sheets via `gsheets` directly**:
+
+1. **Prefer the Canonical Reconcilers**:
+   - Use `scripts/wallet_reconcile.py` (Cloud Native / zero-Node Python) or `scripts/ingest_transactions.py` (Local Repo Python → Node bridge) whenever possible. Both automatically write `meta.ingestedAt` on every ingested row AND update `Notes!A:B` key `__meta_ingest_state__` in the same batch.
+2. **Direct `gsheets` Writers MUST Update Both `Transactions!A:L` (`meta`) AND `Notes!A:B` (`__meta_ingest_state__`)**:
+   - **Never append bare 11-column rows or omit Column L (`meta`)**: Every newly ingested row MUST include a valid JSON object in Column L (`meta`) containing at minimum:
+     - `ingestedAt`: current UTC ISO-8601 timestamp (e.g. `"2026-12-08T16:05:00Z"`)
+     - `sources`: array with the producer `sourceId` (e.g. `["amazon-email"]`, `["gpay-plaid"]`, `["amazon-synchrony"]`, `["bilt-plaid"]`)
+     - `account`: canonical card/account identifier (keep `labels` in Column I clean — never put account or bucket names in `labels`)
+   - **ALWAYS update `Notes!A:B` key `__meta_ingest_state__` on EVERY run — INCLUDING 0-new-transaction runs**:
+     - Read existing `Notes!A:B`, locate the `__meta_ingest_state__` row (update in place if present, append if absent; preserve all existing `tombstones`, `tombstoneChunks`, other `sources`, and other `Notes` rows).
+     - Parse the cell's JSON envelope `{"text": "<stringified IngestState>", "updatedAt": "<ISO>"}` and update:
+       - `sources[sourceId].sourceId = sourceId`
+       - `sources[sourceId].lastSyncAt = <nowIso>` (UTC ISO-8601)
+       - `sources[sourceId].totalIngested = (prevTotalIngested || 0) + newlyIngestedCount`
+       - `recentRuns`: append `{ runId, sourceId, timestamp: <nowIso>, inserted, flagged, merged, updated, removed, skipped }` (keep the latest 30 entries)
+       - Outer note envelope `updatedAt = <nowIso>`
+     - Write the updated cell back with `--value-input RAW`. Skipping `__meta_ingest_state__` causes the Nebula UI (`PageHeader`, `OverviewTriageStrip`, and `SettingsView`) to treat the daily sync as stale (`>36h`) even when rows were appended.
+
+Example `__meta_ingest_state__` cell value in `Notes!B<row>` (written with `--value-input RAW`):
+```json
+{
+  "text": "{\"version\":1,\"tombstones\":[],\"tombstoneChunks\":0,\"sources\":{\"gpay-plaid\":{\"sourceId\":\"gpay-plaid\",\"lastSyncAt\":\"2026-12-08T16:05:00Z\",\"totalIngested\":25},\"amazon-email\":{\"sourceId\":\"amazon-email\",\"lastSyncAt\":\"2026-12-08T16:05:00Z\",\"totalIngested\":12}},\"recentRuns\":[{\"runId\":\"run-1796745900000\",\"sourceId\":\"amazon-email\",\"timestamp\":\"2026-12-08T16:05:00Z\",\"inserted\":0,\"flagged\":0,\"merged\":0,\"updated\":0,\"removed\":0,\"skipped\":4}]}",
+  "updatedAt": "2026-12-08T16:05:00Z"
+}
+```
 
 ---
 
@@ -115,6 +147,7 @@ python3 "$SKILL_DIR/scripts/parse_amazon_gmail.py" \
 #    - Add explicit canonical `category`, `subCategory`, `spendingBucket`, `"categorizedBy": "llm"` to each item.
 
 # 5. Run the pure-Python 7-day rolling reconciler to produce a RAW gsheets batch file + Morning Digest
+#    (Always produces a __meta_ingest_state__ update, even when 0 new transactions are inserted)
 python3 "$SKILL_DIR/scripts/wallet_reconcile.py" \
   --input /tmp/unified_7d.json \
   --transactions-json /tmp/nebula_transactions.json \
@@ -133,7 +166,7 @@ gsheets mutate batch 1Whmjhktu_sgdw9WYFYx9JydpB61JU2RGuCm7AT_USLY -f /tmp/gsheet
 
 ### Option B: Local Repo Python → Node Bridge (`scripts/ingest_transactions.py` + `scripts/ingest_runner.mjs`)
 
-When running inside `/home/antigravity/saimanoj01/expense` with **Python 3** and **Node.js ≥ 22.18** (uses checked-in `ingest_runner.mjs`, allowlisted child env, hardcoded Google OAuth token URL, and requires explicit `--apply` for live Google Sheets writes):
+When running inside `/home/antigravity/saimanoj01/expense` with **Python 3** and **Node.js ≥ 22.18** (uses checked-in `ingest_runner.mjs`, allowlisted child env, hardcoded Google OAuth token URL, requires explicit `--apply` for live Google Sheets writes, supports `bilt-plaid`, `amazon-email`, `amazon-synchrony`, `gpay-plaid`, CSV, and receipt payloads, and updates both `meta.ingestedAt` and `__meta_ingest_state__` on every run, including 0-insert runs):
 
 ```bash
 # Preview sync to Google Sheets (dry-run) or commit with --apply
@@ -157,6 +190,13 @@ python3 .agents/skills/expense-ingest/scripts/ingest_transactions.py \
 
 Use `--dry-run` to preview the `IngestPlan`, `--format summary` for a Markdown report, `--skip-llm` for offline Stage 1 + Stage 2 execution, or `--verbose` for full tracebacks.
 
+### Option C: Direct `gsheets` Fallback (When Reconciler Scripts Are Unavailable)
+
+If a scheduled Gemini task (for example, Amazon order/shipment email parsing or Synchrony statement sync) writes directly via `gsheets` without invoking `wallet_reconcile.py` or `ingest_transactions.py`:
+1. Read `Transactions!A:L`, `Notes!A:B`, and `Locks!A:C` before writing, and respect tombstones (`__meta_ingest_state__` + `__meta_ingest_tombstones_1..4__`) and locked months.
+2. Append every new transaction across all 12 columns `A:L` with `meta.ingestedAt` (UTC ISO-8601), `meta.sources`, and `meta.account` populated in Column L.
+3. **Always** update `Notes!A:B` key `__meta_ingest_state__` (`sources[sourceId].lastSyncAt`, `totalIngested`, `recentRuns`, and outer `updatedAt`) using `--value-input RAW` — even when `inserted == 0` — so the dashboard records a fresh daily sync run.
+
 ---
 
 ## Step 3: Morning Sync Digest & Reporting (`0 8 * * *` / 8:00 AM PT)
@@ -164,5 +204,6 @@ Use `--dry-run` to preview the `IngestPlan`, `--format summary` for a Markdown r
 After running a daily or interactive ingestion batch, present a concise summary:
 1. **Batch Totals**: Inserted (clean), Inserted (`needs-review`), Upgraded Pending → Settled (`updated_pending_to_settled` / `updated_from_source`), Restaurant Tip Adjusted (`merged_tip_adjusted`), Cross-Source Enriched / Split (`merged_enriched`), and Skipped (`skipped_exact_duplicate` / `skipped_tombstoned` / `skipped_enrich_only_unmatched` / `skipped_locked_month`).
 2. **Newly Ingested & Updated Rows**: Table of only the newly added, settled/tip-updated, or cross-source enriched/split rows from this run.
-3. **Month-to-Date Snapshot (`expense-qna`)**: Net expenses (gross minus category-netted refunds), fixed vs. flexible breakdown, total income, and net cash flow.
-4. **Actionable Review Queue (`flaggedTransactions`)**: List any `'needs-review'` rows with their date, description, amount, best-guess category, and review reason so the user can confirm or adjust them in one click.
+3. **Sync Metadata Confirmation**: Confirm `Notes!A:B` (`__meta_ingest_state__`) was updated for the active `sourceId` with the run's UTC timestamp (including 0-insert runs).
+4. **Month-to-Date Snapshot (`expense-qna`)**: Net expenses (gross minus category-netted refunds), fixed vs. flexible breakdown, total income, and net cash flow.
+5. **Actionable Review Queue (`flaggedTransactions`)**: List any `'needs-review'` rows with their date, description, amount, best-guess category, and review reason so the user can confirm or adjust them in one click.

@@ -37,7 +37,13 @@ const repoRoot = path.resolve(__dirname, '../..');
 const { DEFAULT_CATEGORIES, LocalStorageAdapter } = await import(
   pathToFileURL(path.join(repoRoot, 'src/services/storage.ts')).href
 );
-const { computeMonthMetrics } = await import(
+const {
+  computeMonthMetrics,
+  doesTransactionMatchCategory,
+  mergeCategoriesWithDefaults,
+  resolveCanonicalParent,
+  resolveCategoryById,
+} = await import(
   pathToFileURL(path.join(repoRoot, 'src/utils/metrics.ts')).href
 );
 const {
@@ -64,8 +70,14 @@ const {
 const {
   buildBreadcrumbs,
   computeParentRoute,
+  countScopedCategoryTransactions,
   parseHash,
+  resolveCustomCategoryDisplayName,
   routeToHash,
+  toBucketRouteSlug,
+  toLedgerBucketSlug,
+  toSpendingBucketRouteSlug,
+  toSpendingLedgerBucket,
 } = await import(
   pathToFileURL(path.join(repoRoot, 'src/utils/navigation.ts')).href
 );
@@ -675,4 +687,269 @@ test('DRL-03/G8: navigation parseHash, routeToHash, computeParentRoute, and buil
   const crumbs = buildBreadcrumbs(parsed, DEFAULT_CATEGORIES);
   assert.equal(crumbs[1].id, 'bucket-non-monthly');
   assert.equal(crumbs[2].id, 'category-housing');
+
+  // Level 4 category transactions route preserves ?bucket= in parseHash, routeToHash, and computeParentRoute
+  const parsedL4 = parseHash(
+    '#/month/2026-11/category/entertainment/transactions?bucket=fixed',
+    '2026-11'
+  );
+  assert.equal(parsedL4.view, 'transactions');
+  assert.equal(parsedL4.isCategoryTransactions, true);
+  assert.equal(parsedL4.categoryId, 'entertainment');
+  assert.equal(parsedL4.bucketId, 'fixed');
+  assert.equal(
+    routeToHash(parsedL4, '2026-11'),
+    '#/month/2026-11/category/entertainment/transactions?bucket=fixed'
+  );
+  const l4Parent = computeParentRoute(parsedL4, DEFAULT_CATEGORIES);
+  assert.equal(l4Parent.view, 'category');
+  assert.equal(l4Parent.categoryId, 'entertainment');
+  assert.equal(l4Parent.bucketId, 'fixed');
+  assert.equal(
+    routeToHash(l4Parent, '2026-11'),
+    '#/month/2026-11/category/entertainment?fromBucket=fixed'
+  );
+  // Flexible bucket normalizes to ?fromBucket=variable on Level 3 routes
+  assert.equal(
+    routeToHash(
+      { view: 'category', level: 3, month: '2026-11', categoryId: 'entertainment', bucketId: 'flexible' },
+      '2026-11'
+    ),
+    '#/month/2026-11/category/entertainment?fromBucket=variable'
+  );
+
+  // Canonical bucket slug normalizers across L2, L3, L4, and breadcrumbs
+  assert.equal(toBucketRouteSlug('flexible'), 'variable');
+  assert.equal(toBucketRouteSlug('nonmonthly'), 'non-monthly');
+  assert.equal(toBucketRouteSlug('irregular'), 'non-monthly');
+  assert.equal(toBucketRouteSlug('inflow'), 'income');
+  assert.equal(toSpendingBucketRouteSlug('income'), undefined);
+  assert.equal(toSpendingBucketRouteSlug('inflow'), undefined);
+  assert.equal(toLedgerBucketSlug('variable'), 'flexible');
+  assert.equal(toLedgerBucketSlug('irregular'), 'non-monthly');
+  assert.equal(toLedgerBucketSlug('inflow'), 'income');
+  assert.equal(toSpendingLedgerBucket('income'), undefined);
+
+  assert.equal(
+    routeToHash({ view: 'bucket', level: 2, month: '2026-11', bucketId: 'flexible' }, '2026-11'),
+    '#/month/2026-11/bucket/variable'
+  );
+  assert.equal(
+    routeToHash({ view: 'bucket', level: 2, month: '2026-11', bucketId: 'irregular' }, '2026-11'),
+    '#/month/2026-11/bucket/non-monthly'
+  );
+  assert.equal(
+    routeToHash({ view: 'bucket', level: 2, month: '2026-11', bucketId: 'inflow' }, '2026-11'),
+    '#/month/2026-11/bucket/income'
+  );
+
+  // Variable bucket (?fromBucket=variable) -> L4 (?bucket=flexible) keeps stable bucket-variable crumb & canonical /bucket/variable URL
+  const parsedVarL4 = parseHash(
+    '#/month/2026-11/category/entertainment/transactions?bucket=flexible',
+    '2026-11'
+  );
+  assert.equal(parsedVarL4.bucketId, 'variable');
+  assert.equal(
+    routeToHash(parsedVarL4, '2026-11'),
+    '#/month/2026-11/category/entertainment/transactions?bucket=flexible'
+  );
+  const varL4Crumbs = buildBreadcrumbs(parsedVarL4, DEFAULT_CATEGORIES, { categoryTxnCount: 1 });
+  assert.equal(varL4Crumbs[1].id, 'bucket-variable');
+  assert.equal(routeToHash(varL4Crumbs[1].route, '2026-11'), '#/month/2026-11/bucket/variable');
+  assert.equal(varL4Crumbs[3].label, 'Transactions (1)');
+
+  // On L4, parseHash prefers `bucket` over `fromBucket` (matching ledgerUrlSync)
+  const preferredBucketL4 = parseHash(
+    '#/month/2026-11/category/entertainment/transactions?fromBucket=fixed&bucket=flexible',
+    '2026-11'
+  );
+  assert.equal(preferredBucketL4.bucketId, 'variable');
+
+  // On L4, ?bucket=income / ?bucket=inflow must NOT lift into route.bucketId or create an Income bucket breadcrumb
+  const incomeBucketL4 = parseHash(
+    '#/month/2026-11/category/entertainment/transactions?bucket=income',
+    '2026-11'
+  );
+  assert.equal(incomeBucketL4.bucketId, undefined);
+  const incomeL4Crumbs = buildBreadcrumbs(incomeBucketL4, DEFAULT_CATEGORIES, { categoryTxnCount: 2 });
+  assert.equal(incomeL4Crumbs.some(c => c.id === 'bucket-income'), false);
+  assert.equal(incomeL4Crumbs[1].id, 'bucket-variable');
+  assert.equal(
+    routeToHash(computeParentRoute(incomeBucketL4, DEFAULT_CATEGORIES), '2026-11'),
+    '#/month/2026-11/category/entertainment'
+  );
+  assert.equal(
+    parseHash('#/month/2026-11/category/entertainment/transactions?bucket=inflow', '2026-11').bucketId,
+    undefined
+  );
+});
+
+test('DRL-04: resolveCanonicalParent, doesTransactionMatchCategory, and countScopedCategoryTransactions maintain exact Level2/Level3/L4 parity', () => {
+  const userCats = [
+    {
+      id: 'custom-food',
+      name: 'Food & Dining',
+      emoji: '🍱',
+      color: '#10B981',
+      defaultBucket: 'fixed',
+    },
+  ];
+  const merged = mergeCategoriesWithDefaults(userCats, DEFAULT_CATEGORIES);
+
+  // (a) Category X with subCategory from parent Y rolls up to Y only
+  const crossSubTxn = { category: 'food', subCategory: 'shopping-amazon' };
+  assert.equal(resolveCanonicalParent(crossSubTxn, DEFAULT_CATEGORIES).id, 'shopping');
+  assert.equal(
+    doesTransactionMatchCategory(
+      crossSubTxn,
+      { id: 'food', name: 'Food & Dining' },
+      DEFAULT_CATEGORIES
+    ),
+    false
+  );
+  assert.equal(
+    doesTransactionMatchCategory(
+      crossSubTxn,
+      { id: 'shopping', name: 'Shopping' },
+      DEFAULT_CATEGORIES
+    ),
+    true
+  );
+
+  // (b) subCategory equal to another parent's id stays with t.category parent
+  const parentAsSubTxn = { category: 'food', subCategory: 'housing' };
+  assert.equal(resolveCanonicalParent(parentAsSubTxn, DEFAULT_CATEGORIES).id, 'food');
+
+  // (c) Blank or whitespace category rolls into canonical misc
+  assert.equal(resolveCanonicalParent({ category: '' }, DEFAULT_CATEGORIES).id, 'misc');
+  assert.equal(resolveCanonicalParent({ category: '   ' }, DEFAULT_CATEGORIES).id, 'misc');
+  assert.equal(
+    doesTransactionMatchCategory({ category: '   ' }, { id: 'misc', name: 'Misc' }, DEFAULT_CATEGORIES),
+    true
+  );
+
+  // (d) Case-variant unknown custom categories collapse into one canonical lowercase id
+  assert.equal(resolveCanonicalParent({ category: 'Coffee' }, DEFAULT_CATEGORIES).id, 'coffee');
+  assert.equal(resolveCanonicalParent({ category: 'coffee' }, DEFAULT_CATEGORIES).id, 'coffee');
+
+  // (e) User category duplicating a default name resolves consistently across resolveCanonicalParent & resolveCategoryById
+  assert.equal(resolveCanonicalParent({ category: 'Food & Dining' }, merged).id, 'custom-food');
+  assert.equal(resolveCategoryById('Food & Dining', merged)?.id, 'custom-food');
+  assert.equal(resolveCategoryById('food', merged)?.id, 'food');
+  assert.equal(resolveCanonicalParent({ category: 'food' }, merged).id, 'food');
+
+  // Scoped vs unscoped category transaction counts (including Entertainment-in-Fixed & Housing transfer leg)
+  const monthTxns = [
+    {
+      id: 'ent-sub',
+      date: '2026-11-05',
+      amount: 23,
+      type: 'expense',
+      category: 'entertainment',
+      subCategory: 'entertainment-subs',
+      description: 'Netflix',
+      notes: '',
+      labels: [],
+      hash: 'h1',
+    },
+    {
+      id: 'ent-mov',
+      date: '2026-11-08',
+      amount: 40,
+      type: 'expense',
+      category: 'entertainment',
+      subCategory: 'entertainment-movies',
+      spendingBucket: 'flexible',
+      description: 'AMC',
+      notes: '',
+      labels: [],
+      hash: 'h2',
+    },
+    {
+      id: 'h-rent',
+      date: '2026-11-02',
+      amount: 2200,
+      type: 'expense',
+      category: 'housing',
+      spendingBucket: 'fixed',
+      description: 'Bilt Rent',
+      notes: '',
+      labels: [],
+      hash: 'h3',
+    },
+    {
+      id: 'h-transfer-leg',
+      date: '2026-11-02',
+      amount: 2200,
+      type: 'transfer',
+      category: 'housing',
+      description: 'Bilt Rent Bank Leg',
+      notes: '',
+      labels: [],
+      hash: 'h4',
+    },
+  ];
+
+  // Entertainment-in-Fixed (derived via default entertainment-subs even when user categories omit it)
+  assert.equal(countScopedCategoryTransactions(monthTxns, 'entertainment', 'fixed', userCats), 1);
+  assert.equal(countScopedCategoryTransactions(monthTxns, 'entertainment', 'variable', userCats), 1);
+  assert.equal(countScopedCategoryTransactions(monthTxns, 'entertainment', undefined, userCats), 2);
+  assert.equal(countScopedCategoryTransactions(monthTxns, 'entertainment', 'income', userCats), 2);
+
+  // Unscoped Housing count includes transfer leg (matching unscoped TransactionsView); scoped Fixed excludes transfer leg
+  assert.equal(countScopedCategoryTransactions(monthTxns, 'housing', undefined, DEFAULT_CATEGORIES), 2);
+  assert.equal(countScopedCategoryTransactions(monthTxns, 'housing', 'fixed', DEFAULT_CATEGORIES), 1);
+
+  // Child subCategory target matches only that subCategory (not sibling subCategories under the same parent)
+  const amazonSubCat = resolveCategoryById('shopping-amazon', DEFAULT_CATEGORIES);
+  assert.ok(amazonSubCat?.parentId === 'shopping');
+  assert.equal(
+    doesTransactionMatchCategory(
+      { category: 'shopping', subCategory: 'shopping-amazon' },
+      amazonSubCat,
+      DEFAULT_CATEGORIES
+    ),
+    true
+  );
+  assert.equal(
+    doesTransactionMatchCategory(
+      { category: 'shopping', subCategory: 'shopping-clothing' },
+      amazonSubCat,
+      DEFAULT_CATEGORIES
+    ),
+    false
+  );
+
+  // Unknown custom category preserves original casing from matching transactions in breadcrumbs
+  const customTxns = [
+    {
+      id: 'c-coffee',
+      date: '2026-11-09',
+      amount: 12,
+      type: 'expense',
+      category: 'Coffee Shops',
+      spendingBucket: 'flexible',
+      description: 'Sightglass',
+      notes: '',
+      labels: [],
+      hash: 'hc-coffee',
+    },
+  ];
+  const customName = resolveCustomCategoryDisplayName(
+    customTxns,
+    'coffee shops',
+    'variable',
+    DEFAULT_CATEGORIES
+  );
+  assert.equal(customName, 'Coffee Shops');
+  assert.equal(
+    resolveCustomCategoryDisplayName(monthTxns, 'housing', 'fixed', DEFAULT_CATEGORIES),
+    undefined
+  );
+  const customCrumbs = buildBreadcrumbs(
+    parseHash('#/month/2026-11/category/coffee%20shops?fromBucket=variable', '2026-11'),
+    DEFAULT_CATEGORIES,
+    { customCategoryName: customName }
+  );
+  assert.equal(customCrumbs[2].label, 'Coffee Shops');
 });

@@ -19,7 +19,11 @@ import {
   coerceAmount,
   computeLedgerSliceSummary,
   computeMonthMetrics,
+  doesTransactionMatchCategory,
+  getCategoryAliasOptions,
   isRefundTransaction,
+  mergeCategoriesWithDefaults,
+  resolveCategoryById,
 } from '../../utils/metrics';
 import {
   resolveTransactionAccount,
@@ -150,7 +154,7 @@ export function TransactionsView({
   onApplyMerchantSweep,
   onBackfillBuckets,
 }: TransactionsViewProps) {
-  const { navigate } = useNavigation();
+  const { navigate, replaceHash } = useNavigation();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const initialUrlState = useMemo(
@@ -343,22 +347,28 @@ export function TransactionsView({
     setSweepPrompt(null);
   }, [month]);
 
-  const allCategories = useMemo(() => {
-    const map = new Map<string, Category>();
-    DEFAULT_CATEGORIES.forEach(c => map.set(c.id, c));
-    categories.forEach(c => map.set(c.id, c));
-    return Array.from(map.values());
-  }, [categories]);
+  const allCategories = useMemo(
+    () => mergeCategoriesWithDefaults(categories, DEFAULT_CATEGORIES),
+    [categories]
+  );
+
+  const parentCats = useMemo(
+    () => allCategories.filter(c => !c.parentId),
+    [allCategories]
+  );
+  const subCats = useMemo(
+    () => allCategories.filter(c => Boolean(c.parentId)),
+    [allCategories]
+  );
+  const aliasOpts = useMemo(
+    () => getCategoryAliasOptions(allCategories),
+    [allCategories]
+  );
 
   const targetCategory = useMemo(() => {
     if (!activeCategoryFilter) return null;
-    const f = activeCategoryFilter.toLowerCase();
-    return (
-      allCategories.find(
-        c => c.id.toLowerCase() === f || c.name.toLowerCase() === f
-      ) || null
-    );
-  }, [activeCategoryFilter, allCategories]);
+    return resolveCategoryById(activeCategoryFilter, allCategories, aliasOpts) || null;
+  }, [activeCategoryFilter, allCategories, aliasOpts]);
 
   const availableAccounts = useMemo<AccountFilterOption[]>(() => {
     const map = new Map<string, string>();
@@ -556,34 +566,14 @@ export function TransactionsView({
             (!t.category || !t.category.trim() || t.category.trim().toLowerCase() === 'uncategorized')
         );
       } else {
-        const fId = targetCategory?.id.toLowerCase();
-        const fName = targetCategory?.name.toLowerCase();
-        const childSubSet =
-          targetCategory && !targetCategory.parentId
-            ? new Set(
-                allCategories
-                  .filter(c => c.parentId === targetCategory.id)
-                  .flatMap(c => [c.id.toLowerCase(), c.name.toLowerCase()])
-              )
-            : null;
-        list = list.filter(t => {
-          const c = (t.category || '').trim().toLowerCase();
-          const s = (t.subCategory || '').trim().toLowerCase();
-          if (
-            c === f ||
-            s === f ||
-            (Boolean(fId) && (c === fId || s === fId)) ||
-            (Boolean(fName) && (c === fName || s === fName))
-          ) {
-            return true;
-          }
-          if (childSubSet && ((c && childSubSet.has(c)) || (s && childSubSet.has(s)))) {
-            return true;
-          }
-          if (fId === 'housing' && c === 'rent') return true;
-          if (fId === 'food' && c === 'food & dining') return true;
-          return false;
-        });
+        const target = targetCategory ?? { id: f, name: f };
+        list = list.filter(t =>
+          doesTransactionMatchCategory(t, target, allCategories, {
+            parentCats,
+            subCats,
+            aliasOpts,
+          })
+        );
       }
     }
 
@@ -594,7 +584,7 @@ export function TransactionsView({
 
     if (autoFilter) {
       list = list.filter(
-        t => t.type === 'expense' && bucketSource(t, categories) === 'fallback'
+        t => t.type === 'expense' && bucketSource(t, allCategories) === 'fallback'
       );
     }
 
@@ -640,8 +630,10 @@ export function TransactionsView({
     selectedAccount,
     effectiveSelectedTagFilter,
     searchQuery,
-    categories,
     allCategories,
+    parentCats,
+    subCats,
+    aliasOpts,
     matchesTxnSearch,
   ]);
 
@@ -707,7 +699,7 @@ export function TransactionsView({
         list = list.filter(
           t =>
             (t.type === 'expense' || isRefundTransaction(t)) &&
-            bucketOf(t, categories) === effectiveSelectedBucket
+            bucketOf(t, allCategories) === effectiveSelectedBucket
         );
       }
     }
@@ -785,7 +777,7 @@ export function TransactionsView({
     duplicateTxnIds,
     selectedType,
     effectiveSelectedBucket,
-    categories,
+    allCategories,
     categorySortLabelMap,
     sortBy,
   ]);
@@ -821,7 +813,7 @@ export function TransactionsView({
   ]);
 
   const monthFinancials = useMemo(() => {
-    const m = computeMonthMetrics(contextScopedTransactions, 'all', categories);
+    const m = computeMonthMetrics(contextScopedTransactions, 'all', allCategories);
     return {
       income: m.income,
       expenses: m.expenses,
@@ -829,7 +821,7 @@ export function TransactionsView({
       flexible: m.flexible,
       nonMonthly: m.nonMonthly,
     };
-  }, [contextScopedTransactions, categories]);
+  }, [contextScopedTransactions, allCategories]);
 
   const needsReviewCount = useMemo(
     () =>
@@ -924,7 +916,7 @@ export function TransactionsView({
 
     lastSyncedHashRef.current = nextHash;
     if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, '', nextHash);
+      replaceHash(nextHash);
     }
   }, [
     month,
@@ -944,6 +936,7 @@ export function TransactionsView({
     transactions.length,
     needsReviewCount,
     syncFromHash,
+    replaceHash,
   ]);
 
   const hasAnyActiveFilter = Boolean(

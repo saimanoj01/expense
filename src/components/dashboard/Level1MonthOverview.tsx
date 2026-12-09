@@ -10,10 +10,7 @@ import {
   pickDefaultLandingMonth,
 } from '../../utils/metrics';
 import type { CategorySummaryItem } from '../../utils/overviewCategories';
-import {
-  isTransactionNeedsReview,
-  isOrphanPendingTransaction,
-} from '../../utils/transactionTaxonomy';
+import { computeOverviewTriageCounts } from '../../utils/transactionTaxonomy';
 import { dur, ease } from '../../theme/motion';
 import { OverviewTriageStrip } from '../overview/OverviewTriageStrip';
 import { OverviewHero } from '../overview/OverviewHero';
@@ -163,43 +160,28 @@ export const Level1MonthOverview: React.FC<Level1MonthOverviewProps> = ({
     activeMonthsCount,
     latestMonthWithData,
     reviewCount,
-    otherMonthsReviewCount,
     orphanPendingCount,
     hasRecordedActivity,
   } = useMemo(() => {
     const txMonths = new Set<string>();
-    let revCount = 0;
-    let otherRevCount = 0;
-    let stalePendingCount = 0;
     let monthTxCount = 0;
 
     for (const t of allTransactions) {
-      const inSelected =
-        selectedMonth === 'all' || (t.date && t.date.startsWith(selectedMonth));
-
-      // Count flagged review items across ALL types (including transfers) so Overview matches TransactionsView
-      if (isTransactionNeedsReview(t, duplicateTxnIds)) {
-        if (inSelected) {
-          revCount += 1;
-        } else {
-          otherRevCount += 1;
-        }
-      }
-
-      // Watchdog: Pending rows older than 7 calendar days (shared calendar-day math with SettingsView)
-      if (isOrphanPendingTransaction(t)) {
-        stalePendingCount += 1;
-      }
-
       if (t.type === 'transfer') continue;
       if (t.date && t.date.length >= 7) {
         const mk = t.date.slice(0, 7);
         if (/^\d{4}-\d{2}$/.test(mk)) txMonths.add(mk);
       }
-      if (inSelected) {
+      if (selectedMonth === 'all' || (t.date && t.date.startsWith(selectedMonth))) {
         monthTxCount += 1;
       }
     }
+
+    const triageCounts = computeOverviewTriageCounts(
+      allTransactions,
+      selectedMonth,
+      duplicateTxnIds
+    );
 
     const txMonthArr = Array.from(txMonths);
     const latest =
@@ -210,9 +192,8 @@ export const Level1MonthOverview: React.FC<Level1MonthOverviewProps> = ({
     return {
       activeMonthsCount: txMonthArr.length,
       latestMonthWithData: latest,
-      reviewCount: revCount,
-      otherMonthsReviewCount: otherRevCount,
-      orphanPendingCount: stalePendingCount,
+      reviewCount: triageCounts.reviewCount,
+      orphanPendingCount: triageCounts.orphanPendingCount,
       hasRecordedActivity: monthTxCount > 0,
     };
   }, [allTransactions, selectedMonth, duplicateTxnIds, phaseInfo.currentLocalMonth]);
@@ -230,7 +211,6 @@ export const Level1MonthOverview: React.FC<Level1MonthOverviewProps> = ({
           selectedMonth={selectedMonth}
           phase={phaseInfo.phase}
           reviewCount={reviewCount}
-          otherMonthsReviewCount={otherMonthsReviewCount}
           orphanPendingCount={orphanPendingCount}
           isSyncStale={isSyncStale}
           unclassifiedCount={unclassifiedCount}

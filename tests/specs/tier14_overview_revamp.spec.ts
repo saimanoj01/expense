@@ -678,4 +678,279 @@ test.describe('Tier 14: Comprehensive Overview Revamp & Financial Integrity', ()
     await expect(page.getByRole('heading', { name: 'Monthly spending trend' })).toBeVisible();
     await expect(page.getByTestId('kpi-non-monthly')).toContainText('$1,200.00');
   });
+
+  test('4. OverviewTriageStrip is strictly month-scoped (no other-month flagged or pending >7d leakage)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await preseedOverviewData(page, {
+      mockSession: 'true',
+      projects: [{ id: 'p-triage-scope', name: 'Triage Scope Project' }],
+      activeProjectId: 'p-triage-scope',
+      locks: {
+        'p-triage-scope': [{ month: '2026-11', locked: true }],
+      },
+      transactions: {
+        'p-triage-scope': [
+          // Clean locked month: Nov 2026 (0 flagged, 0 pending)
+          {
+            id: 'nov-clean-1',
+            date: '2026-11-05',
+            amount: 100,
+            type: 'expense',
+            category: 'food',
+            spendingBucket: 'flexible',
+            description: 'Nov Clean Dinner',
+            notes: '',
+            labels: [],
+            hash: 'hts-nov-1',
+          },
+          // Oct 2026: 1 explicit needs-review + 2 duplicate-flagged = 3 review, plus 1 stale pending (>7d)
+          {
+            id: 'oct-rev-1',
+            date: '2026-10-04',
+            amount: 45,
+            type: 'expense',
+            category: 'misc',
+            spendingBucket: 'flexible',
+            description: 'Oct Unclear Charge',
+            notes: '',
+            labels: ['needs-review'],
+            hash: 'hts-oct-rev',
+            meta: {
+              review: {
+                reason: 'category',
+                reasons: ['category'],
+                flaggedAt: '2026-10-04T10:00:00.000Z',
+              },
+            },
+          },
+          {
+            id: 'oct-dup-1',
+            date: '2026-10-06',
+            amount: 19.5,
+            type: 'expense',
+            category: 'food',
+            spendingBucket: 'flexible',
+            description: 'Oct Cafe Duplicate',
+            notes: '',
+            labels: [],
+            hash: 'hts-oct-dup',
+          },
+          {
+            id: 'oct-dup-2',
+            date: '2026-10-06',
+            amount: 19.5,
+            type: 'expense',
+            category: 'food',
+            spendingBucket: 'flexible',
+            description: 'Oct Cafe Duplicate',
+            notes: '',
+            labels: [],
+            hash: 'hts-oct-dup',
+          },
+          {
+            id: 'oct-orphan-1',
+            date: '2026-10-08',
+            amount: 32,
+            type: 'expense',
+            category: 'shopping',
+            spendingBucket: 'flexible',
+            description: 'Oct Stale Pending Auth',
+            notes: 'Pending',
+            labels: [],
+            hash: 'hts-oct-orphan',
+            meta: { provisional: true },
+          },
+          // Sep 2026: 1 explicit needs-review + 1 stale pending (>7d)
+          {
+            id: 'sep-rev-1',
+            date: '2026-09-10',
+            amount: 75,
+            type: 'expense',
+            category: 'misc',
+            spendingBucket: 'flexible',
+            description: 'Sep Unclear Charge',
+            notes: '',
+            labels: ['needs-review'],
+            hash: 'hts-sep-rev',
+          },
+          {
+            id: 'sep-orphan-1',
+            date: '2026-09-12',
+            amount: 18,
+            type: 'expense',
+            category: 'food',
+            spendingBucket: 'flexible',
+            description: 'Sep Stale Pending Auth',
+            notes: 'Pending',
+            labels: [],
+            hash: 'hts-sep-orphan',
+            meta: { provisional: true },
+          },
+        ],
+      },
+    });
+
+    // 1. Clean specific month (2026-11): triage strip collapses completely (zero leakage from Oct/Sep)
+    await page.goto('/#/month/2026-11');
+    await expect(page.getByTestId('hero-savings-card')).toBeVisible();
+    await expect(page.getByTestId('overview-triage-strip')).toHaveCount(0);
+    await expect(page.getByTestId('overview-other-months-review')).toHaveCount(0);
+    await expect(page.getByTestId('overview-orphan-pending')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText('flagged in other months');
+
+    // 2. Oct 2026: shows ONLY Oct's 3 flagged items & Oct's 1 pending >7d (never Sep's or "other months")
+    await page.goto('/#/month/2026-10');
+    const octStrip = page.getByTestId('overview-triage-strip');
+    await expect(octStrip).toBeVisible();
+    await expect(octStrip).toContainText('3 transactions need review');
+    await expect(octStrip).not.toContainText('flagged in other months');
+    await expect(page.getByTestId('overview-other-months-review')).toHaveCount(0);
+    await expect(page.getByTestId('overview-orphan-pending')).toContainText('1 pending >7d');
+
+    // Inspect pending >7d navigates scoped to Oct 2026 (not month=all)
+    await page.getByTestId('overview-pending-btn').click();
+    await expect(page.getByTestId('level4-transactions-workspace')).toBeVisible();
+    expect(await page.evaluate(() => window.location.hash)).toBe('#/transactions?month=2026-10&pending=1');
+    await expect(page.getByTestId('transaction-row')).toHaveCount(1);
+    await expect(page.locator('h4', { hasText: 'Oct Stale Pending Auth' })).toBeVisible();
+    await expect(page.locator('h4', { hasText: 'Sep Stale Pending Auth' })).toHaveCount(0);
+
+    // 3. All-Time mode: aggregates flagged (4) and pending >7d (2) across all months
+    await page.goto('/#/month/all');
+    const allStrip = page.getByTestId('overview-triage-strip');
+    await expect(allStrip).toBeVisible();
+    await expect(allStrip).toContainText('4 transactions need review');
+    await expect(page.getByTestId('overview-other-months-review')).toHaveCount(0);
+    await expect(page.getByTestId('overview-orphan-pending')).toContainText('2 pending >7d');
+
+    await page.getByTestId('overview-pending-btn').click();
+    await expect(page.getByTestId('level4-transactions-workspace')).toBeVisible();
+    expect(await page.evaluate(() => window.location.hash)).toBe('#/transactions?month=all&pending=1');
+    await expect(page.getByTestId('transaction-row')).toHaveCount(2);
+  });
+
+  test('5. OverviewTriageStrip hides stale-sync alert on past/historical months while showing it on current month and All-Time', async ({
+    page,
+  }) => {
+    const now = new Date();
+    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const pastDate = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+    const pastMonth = `${pastDate.getFullYear()}-${String(pastDate.getMonth() + 1).padStart(2, '0')}`;
+    const staleIso = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Intercept Google Drive & Sheets APIs to exercise real non-mock isSyncStale=true path
+    await page.route('https://www.googleapis.com/**', async route => {
+      const url = route.request().url();
+      if (url.includes('drive/v3/files') && url.includes('fields=modifiedTime')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ modifiedTime: staleIso }),
+        });
+        return;
+      }
+      if (url.includes('drive/v3/files')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            files: [{ id: 'sheet-stale-1', name: 'ExpenseTracker_StaleSync' }],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+
+    await page.route('https://sheets.googleapis.com/**', async route => {
+      const url = route.request().url();
+      if (url.includes('values:batchGet')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            valueRanges: [
+              {
+                range: 'Transactions!A:L',
+                values: [
+                  ['id', 'date', 'category', 'subCategory', 'amount', 'type', 'description', 'notes', 'labels', 'hash', 'spendingBucket', 'meta'],
+                  ['tx-past-1', `${pastMonth}-05`, 'food', '', '42', 'expense', 'Past Clean Lunch', '', '[]', 'h-past-1', 'flexible', '{}'],
+                  ['tx-cur-1', `${currentMonth}-02`, 'food', '', '28', 'expense', 'Current Clean Coffee', '', '[]', 'h-cur-1', 'flexible', '{}'],
+                ],
+              },
+              {
+                range: 'Categories!A:F',
+                values: [['id', 'name', 'color', 'emoji', 'parentId', 'defaultBucket']],
+              },
+              {
+                range: 'Budgets!A:B',
+                values: [['category', 'amount']],
+              },
+              {
+                range: 'Locks!A:C',
+                values: [
+                  ['month', 'locked', 'lockedAt'],
+                  [pastMonth, 'true', staleIso],
+                ],
+              },
+              {
+                range: 'Notes!A:B',
+                values: [
+                  ['key', 'note'],
+                  [
+                    '__meta_ingest_state__',
+                    JSON.stringify({
+                      text: JSON.stringify({
+                        version: 1,
+                        sources: { 'gpay-plaid': { lastSyncAt: staleIso, totalIngested: 2 } },
+                        recentRuns: [],
+                      }),
+                      updatedAt: staleIso,
+                    }),
+                  ],
+                ],
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+
+    await page.addInitScript(() => {
+      window.localStorage.setItem('expense_google_token', 'fake-valid-oauth-token');
+      window.localStorage.setItem(
+        'expense_google_token_expires_at',
+        String(Date.now() + 60 * 60 * 1000)
+      );
+      window.localStorage.setItem(
+        'expense_google_user',
+        JSON.stringify({ name: 'Test User', email: 'test@example.com' })
+      );
+      window.localStorage.setItem('expense_active_project_id', 'sheet-stale-1');
+    });
+
+    // 1. Historical/past month: hides "Daily sync hasn't run in >36h" on OverviewTriageStrip
+    //    while PageHeader still shows global stale sync status.
+    await page.goto(`/#/month/${pastMonth}`);
+    await expect(page.getByTestId('hero-savings-card')).toBeVisible();
+    await expect(page.getByTestId('dashboard-header')).toContainText('Stale ·');
+    await expect(page.getByTestId('overview-stale-sync')).toHaveCount(0);
+    await expect(page.getByTestId('overview-triage-strip')).toHaveCount(0);
+
+    // 2. Current month: shows stale-sync alert on OverviewTriageStrip
+    await page.goto(`/#/month/${currentMonth}`);
+    await expect(page.getByTestId('overview-stale-sync')).toBeVisible();
+    await expect(page.getByTestId('overview-stale-sync')).toContainText("Daily sync hasn't run in >36h");
+
+    // 3. All-Time: shows stale-sync alert on OverviewTriageStrip
+    await page.goto('/#/month/all');
+    await expect(page.getByTestId('overview-stale-sync')).toBeVisible();
+    await expect(page.getByTestId('overview-stale-sync')).toContainText("Daily sync hasn't run in >36h");
+  });
 });

@@ -8,7 +8,6 @@ export interface OverviewTriageStripProps {
   selectedMonth: string;
   phase: MonthPhase;
   reviewCount: number;
-  otherMonthsReviewCount?: number;
   orphanPendingCount?: number;
   isSyncStale?: boolean;
   unclassifiedCount: number;
@@ -32,7 +31,6 @@ export const OverviewTriageStrip: React.FC<OverviewTriageStripProps> = ({
   selectedMonth,
   phase,
   reviewCount,
-  otherMonthsReviewCount = 0,
   orphanPendingCount = 0,
   isSyncStale = false,
   unclassifiedCount,
@@ -61,9 +59,8 @@ export const OverviewTriageStrip: React.FC<OverviewTriageStripProps> = ({
   };
 
   const showReview = reviewCount > 0;
-  const showOtherMonthsReview = selectedMonth !== 'all' && otherMonthsReviewCount > 0;
   const showOrphanPending = orphanPendingCount > 0;
-  const showStaleSync = isSyncStale;
+  const showStaleSync = isSyncStale && (phase === 'current' || phase === 'all');
   const showUnclassified = unclassifiedCount > 0 && !isLockedMonth && Boolean(onClassifyBuckets);
   const showLockPrompt =
     phase === 'past' &&
@@ -77,7 +74,6 @@ export const OverviewTriageStrip: React.FC<OverviewTriageStripProps> = ({
 
   if (
     !showReview &&
-    !showOtherMonthsReview &&
     !showOrphanPending &&
     !showStaleSync &&
     !showUnclassified &&
@@ -111,27 +107,6 @@ export const OverviewTriageStrip: React.FC<OverviewTriageStripProps> = ({
           </div>
         )}
 
-        {showOtherMonthsReview && (
-          <div
-            data-testid="overview-other-months-review"
-            className="inline-flex items-center gap-2 min-w-0"
-          >
-            <AlertCircle className="w-3.5 h-3.5 text-warning/80 shrink-0" />
-            <span className="text-muted-foreground tabular-nums num">
-              {otherMonthsReviewCount} flagged in other months
-            </span>
-            <button
-              type="button"
-              data-testid="overview-review-all-months-btn"
-              onClick={() => navigate('#/transactions?month=all&review=1')}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-background hover:bg-secondary border border-border text-foreground font-medium transition-colors focus-visible:ring-2 ring-ring/40"
-            >
-              <span>Review all</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
         {showOrphanPending && (
           <div
             data-testid="overview-orphan-pending"
@@ -144,7 +119,7 @@ export const OverviewTriageStrip: React.FC<OverviewTriageStripProps> = ({
             <button
               type="button"
               data-testid="overview-pending-btn"
-              onClick={() => navigate('#/transactions?month=all&pending=1')}
+              onClick={() => navigate(`#/transactions?month=${selectedMonth}&pending=1`)}
               className="px-2 py-0.5 rounded-[6px] bg-background hover:bg-secondary border border-border text-foreground font-medium transition-colors focus-visible:ring-2 ring-ring/40"
             >
               Inspect

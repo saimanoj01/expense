@@ -16,12 +16,14 @@ import {
   computeMonthMetrics,
   computePriorComparisonWindow,
   deriveCategoryBucket,
-  doesBudgetMatchCategory,
   getCategoryAliasOptions,
   isNonBudgetableCategory,
   isRefundTransaction,
+  mergeCategoriesWithDefaults,
+  resolveCanonicalParent,
   resolveEffectiveCategoryBudget,
 } from '../../utils/metrics';
+import { toBucketRouteSlug, toLedgerBucketSlug } from '../../utils/navigation';
 import { BUCKETS, bucketColor, negativeColor } from '../../theme/buckets';
 import { spring } from '../../theme/motion';
 import { RollingNumber } from '../motion/RollingNumber';
@@ -53,8 +55,8 @@ export const Level2BucketView: React.FC<Level2BucketViewProps> = ({
 }) => {
   const { navigate } = useNavigation();
   const bucketId: SpendingBucket | 'income' =
-    (rawBucketId as string) === 'variable' ? 'flexible' : rawBucketId;
-  const routeSlug = bucketId === 'flexible' ? 'variable' : bucketId;
+    toLedgerBucketSlug(rawBucketId) || 'flexible';
+  const routeSlug = toBucketRouteSlug(bucketId) || 'variable';
   const periodMultiplier = month === 'all' ? Math.max(1, activeMonthsCount || 1) : 1;
 
   const bucketMeta = useMemo(() => {
@@ -87,12 +89,10 @@ export const Level2BucketView: React.FC<Level2BucketViewProps> = ({
     }
   }, [bucketId]);
 
-  const allKnownCats = useMemo(() => {
-    const map = new Map<string, Category>();
-    DEFAULT_CATEGORIES.forEach(c => map.set(c.id, c));
-    categories.forEach(c => map.set(c.id, c));
-    return Array.from(map.values());
-  }, [categories]);
+  const allKnownCats = useMemo(
+    () => mergeCategoriesWithDefaults(categories, DEFAULT_CATEGORIES),
+    [categories]
+  );
 
   const bucketTransactions = useMemo(() => {
     return transactions.filter(t => {
@@ -225,33 +225,19 @@ export const Level2BucketView: React.FC<Level2BucketViewProps> = ({
         map[id].txnCount += 1;
       });
     } else {
-      const parentCats = allKnownCats.filter(
-        c => !c.parentId && !isNonBudgetableCategory(c.id) && !isNonBudgetableCategory(c.name)
+      const allParentCats = allKnownCats.filter(c => !c.parentId);
+      const budgetableParentCats = allParentCats.filter(
+        c => !isNonBudgetableCategory(c.id) && !isNonBudgetableCategory(c.name)
       );
       const subCats = allKnownCats.filter(c => Boolean(c.parentId));
       const aliasOpts = getCategoryAliasOptions(allKnownCats);
 
-      const resolveCanonicalParent = (t: Transaction): Category => {
-        const rawCat = (t.category || 'misc').trim();
-        const matchedSub =
-          (t.subCategory
-            ? subCats.find(s => doesBudgetMatchCategory(t.subCategory, s, aliasOpts))
-            : undefined) || subCats.find(s => doesBudgetMatchCategory(rawCat, s, aliasOpts));
-
-        if (matchedSub?.parentId) {
-          const parent = parentCats.find(p => p.id === matchedSub.parentId);
-          if (parent) return parent;
-        }
-        const matchedParent = parentCats.find(p => doesBudgetMatchCategory(rawCat, p, aliasOpts));
-        if (matchedParent) return matchedParent;
-
-        return {
-          id: rawCat || 'misc',
-          name: rawCat || 'Miscellaneous',
-          emoji: '🏷️',
-          color: '#38BDF8',
-        };
-      };
+      const resolveParent = (t: Transaction): Category =>
+        resolveCanonicalParent(t, allKnownCats, {
+          parentCats: allParentCats,
+          subCats,
+          aliasOpts,
+        });
 
       // Track parent categories that recorded spend in OTHER buckets this period
       const parentIdsWithOtherBucketSpend = new Set<string>();
@@ -261,13 +247,13 @@ export const Level2BucketView: React.FC<Level2BucketViewProps> = ({
         if (t.type !== 'expense' && !isRefundTransaction(t)) continue;
         const tBucket = bucketOf(t, allKnownCats);
         if (tBucket !== bucketId) {
-          const p = resolveCanonicalParent(t);
+          const p = resolveParent(t);
           parentIdsWithOtherBucketSpend.add(p.id);
         }
       }
 
       bucketTransactions.forEach(t => {
-        const parentCat = resolveCanonicalParent(t);
+        const parentCat = resolveParent(t);
         const key = parentCat.id;
         if (!map[key]) {
           // Guardrail G5: Only attach effectiveBudget when this bucket is the category's home bucket
@@ -290,7 +276,7 @@ export const Level2BucketView: React.FC<Level2BucketViewProps> = ({
       });
 
       // Append $0-spend budgeted categories belonging to this home bucket (unless they only spent in another bucket)
-      parentCats.forEach(pCat => {
+      budgetableParentCats.forEach(pCat => {
         if (
           deriveCategoryBucket(pCat.id, pCat) === bucketId &&
           !map[pCat.id] &&

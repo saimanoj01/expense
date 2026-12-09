@@ -1,18 +1,21 @@
 import type { AppRoute, BreadcrumbItem } from '../types/navigation';
-import { DEFAULT_CATEGORIES, type Category, type SpendingBucket } from '../services/storage';
-import { suggestSpendingBucket } from './categorizer';
-import { doesBudgetMatchCategory, getCategoryAliasOptions } from './metrics';
+import { DEFAULT_CATEGORIES, type Category, type SpendingBucket, type Transaction } from '../services/storage';
+import { bucketOf, suggestSpendingBucket } from './categorizer';
+import {
+  doesTransactionMatchCategory,
+  getCategoryAliasOptions,
+  isRefundTransaction,
+  mergeCategoriesWithDefaults,
+  resolveCanonicalParent,
+  resolveCategoryById,
+} from './metrics';
 
 function findCategoryCaseInsensitive(
   categoryId: string,
   categories: Category[] = []
 ): Category | undefined {
-  const allCats = [...categories, ...DEFAULT_CATEGORIES];
-  const aliasOpts = getCategoryAliasOptions(allCats);
-  return (
-    categories.find(c => doesBudgetMatchCategory(categoryId, c, aliasOpts)) ||
-    DEFAULT_CATEGORIES.find(c => doesBudgetMatchCategory(categoryId, c, aliasOpts))
-  );
+  const allCats = mergeCategoriesWithDefaults(categories, DEFAULT_CATEGORIES);
+  return resolveCategoryById(categoryId, allCats);
 }
 
 export function getCurrentLocalMonth(): string {
@@ -50,16 +53,136 @@ export function getBucketLabel(bucketId?: string): string {
 }
 
 const VALID_MONTH_RE = /^(?:\d{4}-(0[1-9]|1[0-2])|all)$/;
-const VALID_BUCKETS = new Set([
-  'fixed',
-  'flexible',
-  'variable',
-  'non-monthly',
-  'nonmonthly',
-  'irregular',
-  'income',
-  'inflow',
-]);
+
+/**
+ * Normalizes any bucket alias into the canonical Level 2 / Level 3 route & breadcrumb slug:
+ * `fixed`, `variable`, `non-monthly`, or `income`.
+ */
+export function toBucketRouteSlug(bucketId?: string | null): string | undefined {
+  const lower = bucketId?.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === 'fixed') return 'fixed';
+  if (lower === 'variable' || lower === 'flexible') return 'variable';
+  if (lower === 'non-monthly' || lower === 'nonmonthly' || lower === 'irregular') {
+    return 'non-monthly';
+  }
+  if (lower === 'income' || lower === 'inflow') return 'income';
+  return undefined;
+}
+
+/**
+ * Normalizes spending-only bucket aliases into canonical Level 2 / Level 3 route slugs
+ * (`fixed`, `variable`, `non-monthly`), rejecting `income`/`inflow`.
+ */
+export function toSpendingBucketRouteSlug(bucketId?: string | null): string | undefined {
+  const slug = toBucketRouteSlug(bucketId);
+  return slug && slug !== 'income' ? slug : undefined;
+}
+
+/**
+ * Normalizes any bucket alias into the canonical Level 4 ledger `?bucket=` value:
+ * `fixed`, `flexible`, `non-monthly`, or `income`.
+ */
+export function toLedgerBucketSlug(
+  bucketId?: string | null
+): SpendingBucket | 'income' | undefined {
+  const lower = bucketId?.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === 'fixed') return 'fixed';
+  if (lower === 'variable' || lower === 'flexible') return 'flexible';
+  if (lower === 'non-monthly' || lower === 'nonmonthly' || lower === 'irregular') {
+    return 'non-monthly';
+  }
+  if (lower === 'income' || lower === 'inflow') return 'income';
+  return undefined;
+}
+
+/**
+ * Normalizes spending-only bucket aliases into canonical Level 4 ledger `?bucket=` values
+ * (`fixed`, `flexible`, `non-monthly`), rejecting `income`/`inflow`.
+ */
+export function toSpendingLedgerBucket(bucketId?: string | null): SpendingBucket | undefined {
+  const ledger = toLedgerBucketSlug(bucketId);
+  return ledger && ledger !== 'income' ? ledger : undefined;
+}
+
+/**
+ * Counts transactions belonging to `categoryId` in `monthTransactions`, optionally scoped
+ * to a spending bucket. When unscoped (`bucketId` absent or non-spending), includes
+ * non-expense rows (e.g. transfer/income legs) to match the unscoped Level 4 category ledger.
+ */
+export function countScopedCategoryTransactions(
+  monthTransactions: Transaction[],
+  categoryId: string,
+  bucketId?: string | null,
+  categories: Category[] = []
+): number {
+  const allCats = mergeCategoriesWithDefaults(categories, DEFAULT_CATEGORIES);
+  const parentCats = allCats.filter(c => !c.parentId);
+  const subCats = allCats.filter(c => Boolean(c.parentId));
+  const aliasOpts = getCategoryAliasOptions(allCats);
+  const matchedCat = resolveCategoryById(categoryId, allCats, aliasOpts) || {
+    id: categoryId,
+    name: categoryId,
+  };
+  const scopedBucket = toSpendingLedgerBucket(bucketId) ?? null;
+
+  return monthTransactions.filter(t => {
+    if (!doesTransactionMatchCategory(t, matchedCat, allCats, { parentCats, subCats, aliasOpts })) {
+      return false;
+    }
+    if (
+      scopedBucket &&
+      ((t.type !== 'expense' && !isRefundTransaction(t)) ||
+        bucketOf(t, allCats) !== scopedBucket)
+    ) {
+      return false;
+    }
+    return true;
+  }).length;
+}
+
+/**
+ * Resolves the display label for an unknown custom category (whose route ID is lowercased)
+ * from the first matching transaction's `resolveCanonicalParent(...).name`, preferring the
+ * scoped spending bucket when set. Returns `undefined` when `categoryId` is a known category.
+ */
+export function resolveCustomCategoryDisplayName(
+  monthTransactions: Transaction[],
+  categoryId: string,
+  bucketId?: string | null,
+  categories: Category[] = []
+): string | undefined {
+  const allCats = mergeCategoriesWithDefaults(categories, DEFAULT_CATEGORIES);
+  const aliasOpts = getCategoryAliasOptions(allCats);
+  if (resolveCategoryById(categoryId, allCats, aliasOpts)) {
+    return undefined;
+  }
+  const parentCats = allCats.filter(c => !c.parentId);
+  const subCats = allCats.filter(c => Boolean(c.parentId));
+  const fallbackCat = { id: categoryId, name: categoryId };
+  const scopedBucket = toSpendingLedgerBucket(bucketId) ?? null;
+
+  let firstUnscopedMatch: Transaction | undefined;
+  for (const t of monthTransactions) {
+    if (!doesTransactionMatchCategory(t, fallbackCat, allCats, { parentCats, subCats, aliasOpts })) {
+      continue;
+    }
+    if (!firstUnscopedMatch) firstUnscopedMatch = t;
+    if (
+      !scopedBucket ||
+      ((t.type === 'expense' || isRefundTransaction(t)) && bucketOf(t, allCats) === scopedBucket)
+    ) {
+      return resolveCanonicalParent(t, allCats, { parentCats, subCats, aliasOpts }).name;
+    }
+  }
+  if (!firstUnscopedMatch) return undefined;
+  return resolveCanonicalParent(firstUnscopedMatch, allCats, {
+    parentCats,
+    subCats,
+    aliasOpts,
+  }).name;
+}
 
 export function parseHash(hashString: string, fallbackMonth: string = getCurrentLocalMonth()): AppRoute {
   let hash = hashString;
@@ -141,8 +264,8 @@ export function parseHash(hashString: string, fallbackMonth: string = getCurrent
 
   // Level 2 Bucket: #/month/:month/bucket/:bucketId
   if (rest[0] === 'bucket' && rest[1]) {
-    const bucketId = rest[1].toLowerCase();
-    if (!VALID_BUCKETS.has(bucketId)) {
+    const bucketId = toBucketRouteSlug(rest[1]);
+    if (!bucketId) {
       return { view: 'overview', level: 1, month };
     }
     return { view: 'bucket', level: 2, month, bucketId };
@@ -157,19 +280,20 @@ export function parseHash(hashString: string, fallbackMonth: string = getCurrent
     } catch {
       categoryId = rest[1];
     }
-    const rawFromBucket = queryParams.get('fromBucket')?.toLowerCase();
-    const validFromBucket =
-      rawFromBucket && VALID_BUCKETS.has(rawFromBucket) ? rawFromBucket : undefined;
     if (rest[2] === 'transactions') {
+      // Match ledgerUrlSync.ts: prefer `bucket` over `fromBucket`, and only lift spending buckets
+      const rawLedgerBucket = queryParams.get('bucket') || queryParams.get('fromBucket');
+      const validSpendingBucket = toSpendingBucketRouteSlug(rawLedgerBucket);
       return {
         view: 'transactions',
         level: 4,
         month,
         categoryId,
         isCategoryTransactions: true,
-        ...(validFromBucket ? { bucketId: validFromBucket } : {}),
+        ...(validSpendingBucket ? { bucketId: validSpendingBucket } : {}),
       };
     }
+    const validFromBucket = toBucketRouteSlug(queryParams.get('fromBucket'));
     return {
       view: 'category',
       level: 3,
@@ -196,19 +320,21 @@ export function routeToHash(route: AppRoute, defaultMonth: string = getCurrentLo
       return `#/settings?month=${month}`;
     case 'transactions':
       if (route.categoryId && route.isCategoryTransactions) {
-        return `#/month/${month}/category/${encodeURIComponent(route.categoryId)}/transactions`;
+        const ledgerBucket = toSpendingLedgerBucket(route.bucketId);
+        const bucketQuery = ledgerBucket ? `?bucket=${ledgerBucket}` : '';
+        return `#/month/${month}/category/${encodeURIComponent(route.categoryId)}/transactions${bucketQuery}`;
       }
       return `#/transactions?month=${month}`;
     case 'category': {
       const encodedCat = encodeURIComponent(route.categoryId || 'misc');
-      const bucketQuery =
-        route.bucketId && VALID_BUCKETS.has(route.bucketId.toLowerCase())
-          ? `?fromBucket=${route.bucketId.toLowerCase()}`
-          : '';
+      const fromBucketSlug = toBucketRouteSlug(route.bucketId);
+      const bucketQuery = fromBucketSlug ? `?fromBucket=${fromBucketSlug}` : '';
       return `#/month/${month}/category/${encodedCat}${bucketQuery}`;
     }
-    case 'bucket':
-      return `#/month/${month}/bucket/${route.bucketId || 'variable'}`;
+    case 'bucket': {
+      const bucketSlug = toBucketRouteSlug(route.bucketId) || 'variable';
+      return `#/month/${month}/bucket/${bucketSlug}`;
+    }
     case 'overview':
     default:
       return `#/month/${month}`;
@@ -225,12 +351,13 @@ export function computeParentRoute(route: AppRoute, categories: Category[] = [])
 
   // Level 4: category transactions -> Level 3 category
   if (route.view === 'transactions' && route.categoryId) {
+    const normalizedBucket = toSpendingBucketRouteSlug(route.bucketId);
     return {
       view: 'category',
       level: 3,
       month,
       categoryId: route.categoryId,
-      ...(route.bucketId ? { bucketId: route.bucketId } : {}),
+      ...(normalizedBucket ? { bucketId: normalizedBucket } : {}),
     };
   }
 
@@ -241,12 +368,14 @@ export function computeParentRoute(route: AppRoute, categories: Category[] = [])
 
   // Level 3: category -> Level 2 bucket
   if (route.view === 'category' && route.categoryId) {
-    if (route.bucketId && VALID_BUCKETS.has(route.bucketId.toLowerCase())) {
-      return { view: 'bucket', level: 2, month, bucketId: route.bucketId.toLowerCase() };
+    const explicitBucket = toBucketRouteSlug(route.bucketId);
+    if (explicitBucket) {
+      return { view: 'bucket', level: 2, month, bucketId: explicitBucket };
     }
     const cat = findCategoryCaseInsensitive(route.categoryId, categories);
-    const bucketId: SpendingBucket =
+    const derivedBucket: SpendingBucket =
       cat?.defaultBucket || suggestSpendingBucket('', cat?.id || route.categoryId);
+    const bucketId = toBucketRouteSlug(derivedBucket) || 'variable';
     return { view: 'bucket', level: 2, month, bucketId };
   }
 
@@ -262,7 +391,7 @@ export function computeParentRoute(route: AppRoute, categories: Category[] = [])
 export function buildBreadcrumbs(
   route: AppRoute,
   categories: Category[] = [],
-  txnCounts?: { categoryTxnCount?: number; monthTxnCount?: number }
+  txnCounts?: { categoryTxnCount?: number; monthTxnCount?: number; customCategoryName?: string }
 ): BreadcrumbItem[] {
   const items: BreadcrumbItem[] = [];
   const month = route.month || getCurrentLocalMonth();
@@ -314,14 +443,19 @@ export function buildBreadcrumbs(
     return items;
   }
 
-  // Determine bucket
-  let bucketId = route.bucketId;
+  // Determine canonical bucket slug
+  const normalizedExplicitBucket =
+    route.view === 'transactions'
+      ? toSpendingBucketRouteSlug(route.bucketId)
+      : toBucketRouteSlug(route.bucketId);
+  let bucketId = normalizedExplicitBucket;
   let category: Category | undefined;
   if (route.categoryId) {
     category = findCategoryCaseInsensitive(route.categoryId, categories);
     if (!bucketId) {
-      bucketId =
+      const derivedBucket =
         category?.defaultBucket || suggestSpendingBucket('', category?.id || route.categoryId);
+      bucketId = toBucketRouteSlug(derivedBucket);
     }
   }
 
@@ -348,9 +482,11 @@ export function buildBreadcrumbs(
       level: 3,
       month,
       categoryId: route.categoryId,
-      ...(route.bucketId ? { bucketId: route.bucketId } : {}),
+      ...(normalizedExplicitBucket ? { bucketId: normalizedExplicitBucket } : {}),
     };
-    const catName = category ? `${category.emoji ? category.emoji + ' ' : ''}${category.name}` : route.categoryId;
+    const catName = category
+      ? `${category.emoji ? category.emoji + ' ' : ''}${category.name}`
+      : txnCounts?.customCategoryName || route.categoryId;
     const isCurrent = route.view === 'category';
 
     items.push({

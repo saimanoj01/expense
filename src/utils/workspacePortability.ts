@@ -837,6 +837,101 @@ export async function clearWorkspaceData(
   storageAdapter.invalidateCache?.(projectId);
 }
 
+export const SYNC_STALE_THRESHOLD_MS = 36 * 60 * 60 * 1000;
+
+const MANUAL_INGEST_SOURCES = new Set(['csv-import', 'csv', 'manual', 'receipt']);
+
+function isManualOnlyTransactionSource(sources: unknown): boolean {
+  if (!Array.isArray(sources)) return false;
+  const normalized = sources
+    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    .map(s => s.trim().toLowerCase());
+  if (normalized.length === 0) return false;
+  return normalized.every(s => MANUAL_INGEST_SOURCES.has(s));
+}
+
+/**
+ * Resolves the latest valid ISO sync timestamp across ingest state sources,
+ * recent ingest runs, and automated transaction `meta.ingestedAt` metadata.
+ * Skips rows whose `meta.sources` consists solely of manual sources
+ * (`csv-import`, `csv`, `manual`, `receipt`) so manual imports cannot mask a
+ * stale daily sync. Sorts numerically by epoch milliseconds (never
+ * lexicographically) so mixed timezone offsets and fractional seconds compare
+ * accurately.
+ */
+export function resolveLatestSyncAt(
+  ingestState?: IngestState | null,
+  transactions?: ReadonlyArray<Pick<Transaction, 'meta'>> | null
+): string | null {
+  const candidates: string[] = [];
+
+  const sourcesObj = ingestState?.sources;
+  if (sourcesObj && typeof sourcesObj === 'object') {
+    for (const s of Object.values(sourcesObj)) {
+      if (typeof s?.lastSyncAt === 'string' && s.lastSyncAt.trim()) {
+        candidates.push(s.lastSyncAt.trim());
+      }
+    }
+  }
+
+  if (Array.isArray(ingestState?.recentRuns)) {
+    for (const r of ingestState.recentRuns) {
+      if (typeof r?.timestamp === 'string' && r.timestamp.trim()) {
+        candidates.push(r.timestamp.trim());
+      }
+    }
+  }
+
+  if (Array.isArray(transactions)) {
+    for (const t of transactions) {
+      if (isManualOnlyTransactionSource(t?.meta?.sources)) continue;
+      const ingestedAt = t?.meta?.ingestedAt;
+      if (typeof ingestedAt === 'string' && ingestedAt.trim()) {
+        candidates.push(ingestedAt.trim());
+      }
+    }
+  }
+
+  const parsed = candidates
+    .map(raw => ({ raw, ms: Date.parse(raw) }))
+    .filter(entry => Number.isFinite(entry.ms))
+    .sort((a, b) => a.ms - b.ms);
+
+  return parsed.length > 0 ? parsed[parsed.length - 1].raw : null;
+}
+
+/**
+ * Formats an ISO timestamp string as a local calendar date (`YYYY-MM-DD`).
+ * Returns `null` when the input is missing or not a valid date.
+ */
+export function formatLocalIsoDateFromTimestamp(
+  iso: string | null | undefined
+): string | null {
+  if (typeof iso !== 'string' || !iso.trim()) return null;
+  const ms = Date.parse(iso.trim());
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Returns true when `lastSyncAt` is a valid timestamp strictly older than
+ * `thresholdMs` (default 36 hours) relative to `nowMs`.
+ */
+export function isSyncTimestampStale(
+  lastSyncAt: string | null | undefined,
+  nowMs: number = Date.now(),
+  thresholdMs: number = SYNC_STALE_THRESHOLD_MS
+): boolean {
+  if (typeof lastSyncAt !== 'string' || !lastSyncAt.trim()) return false;
+  const parsedMs = Date.parse(lastSyncAt.trim());
+  if (!Number.isFinite(parsedMs)) return false;
+  return nowMs - parsedMs > thresholdMs;
+}
+
 export function computeWorkspaceHygieneReport(params: {
   transactions: Transaction[];
   categories: Category[];
@@ -879,17 +974,7 @@ export function computeWorkspaceHygieneReport(params: {
 
   const sourcesObj = ingestState?.sources || {};
   const sourceIds = Object.keys(sourcesObj);
-  const timestamps: string[] = [];
-  for (const s of Object.values(sourcesObj)) {
-    if (s?.lastSyncAt) timestamps.push(s.lastSyncAt);
-  }
-  if (Array.isArray(ingestState?.recentRuns)) {
-    for (const r of ingestState.recentRuns) {
-      if (r?.timestamp) timestamps.push(r.timestamp);
-    }
-  }
-  timestamps.sort();
-  const lastSyncAt = timestamps.length > 0 ? timestamps[timestamps.length - 1] : null;
+  const lastSyncAt = resolveLatestSyncAt(ingestState, transactions);
 
   return {
     totalTransactions: transactions.length,

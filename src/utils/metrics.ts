@@ -173,6 +173,135 @@ export function doesBudgetMatchCategory(
 }
 
 /**
+ * Merges user categories over default categories with user-first precedence:
+ * - User categories come first (so user overrides of matching IDs or duplicate names win consistently).
+ * - Remaining default categories whose ID is not present in userCategories are appended.
+ */
+export function mergeCategoriesWithDefaults(
+  userCategories: Category[],
+  defaultCategories: Category[]
+): Category[] {
+  const seenIds = new Set<string>();
+  const merged: Category[] = [];
+  for (const c of userCategories) {
+    const key = c.id.trim().toLowerCase();
+    if (!seenIds.has(key)) {
+      seenIds.add(key);
+      merged.push(c);
+    }
+  }
+  for (const c of defaultCategories) {
+    const key = c.id.trim().toLowerCase();
+    if (!seenIds.has(key)) {
+      seenIds.add(key);
+      merged.push(c);
+    }
+  }
+  return merged;
+}
+
+function findCategoryMatch(
+  rawValue: string,
+  candidates: Category[],
+  aliasOpts: CategoryAliasOptions
+): Category | undefined {
+  const key = rawValue.trim().toLowerCase();
+  if (!key) return undefined;
+  return (
+    candidates.find(c => c.id.trim().toLowerCase() === key) ||
+    candidates.find(c => doesBudgetMatchCategory(rawValue, c, aliasOpts))
+  );
+}
+
+/**
+ * Resolves a category ID or name against a merged category list (exact ID first, then name/alias).
+ */
+export function resolveCategoryById(
+  categoryId: string | undefined | null,
+  categories: Category[],
+  aliasOpts?: CategoryAliasOptions
+): Category | undefined {
+  const raw = (categoryId || '').trim();
+  if (!raw) return undefined;
+  const opts = aliasOpts ?? getCategoryAliasOptions(categories);
+  return findCategoryMatch(raw, categories, opts);
+}
+
+export interface ResolveCanonicalParentOptions {
+  parentCats?: Category[];
+  subCats?: Category[];
+  aliasOpts?: CategoryAliasOptions;
+}
+
+/**
+ * Resolves a transaction's canonical parent category consistently across Level 2, Level 3, and breadcrumbs:
+ * - Blank/whitespace `t.category` falls back to `'misc'`.
+ * - Sub-category matches (`t.subCategory`, then `t.category` against sub-categories) roll up to their parent.
+ * - Parent matches check exact ID first, then name/alias via `doesBudgetMatchCategory`.
+ * - Unknown raw custom categories normalize `id` to lowercase so case variants (`"Coffee"` / `"coffee"`) unify.
+ */
+export function resolveCanonicalParent(
+  t: Pick<Transaction, 'category' | 'subCategory'>,
+  categories: Category[],
+  options?: ResolveCanonicalParentOptions
+): Category {
+  const parentCats = options?.parentCats ?? categories.filter(c => !c.parentId);
+  const subCats = options?.subCats ?? categories.filter(c => Boolean(c.parentId));
+  const aliasOpts = options?.aliasOpts ?? getCategoryAliasOptions(categories);
+
+  const rawSub = (t.subCategory || '').trim();
+  const rawCat = (t.category || '').trim() || 'misc';
+
+  const matchedSub =
+    (rawSub ? findCategoryMatch(rawSub, subCats, aliasOpts) : undefined) ||
+    findCategoryMatch(rawCat, subCats, aliasOpts);
+
+  if (matchedSub?.parentId) {
+    const parentIdLower = matchedSub.parentId.trim().toLowerCase();
+    const parent = parentCats.find(p => p.id.trim().toLowerCase() === parentIdLower);
+    if (parent) return parent;
+  }
+
+  const matchedParent = findCategoryMatch(rawCat, parentCats, aliasOpts);
+  if (matchedParent) return matchedParent;
+
+  return {
+    id: rawCat.toLowerCase(),
+    name: rawCat,
+    emoji: '🏷️',
+    color: '#38BDF8',
+  };
+}
+
+/**
+ * Returns true if a transaction belongs to `targetCategory` (parent rollup via `resolveCanonicalParent`,
+ * or direct sub-category match when `targetCategory.parentId` is set).
+ */
+export function doesTransactionMatchCategory(
+  t: Pick<Transaction, 'category' | 'subCategory'>,
+  targetCategory: Pick<Category, 'id' | 'name' | 'parentId'>,
+  categories: Category[],
+  options?: ResolveCanonicalParentOptions
+): boolean {
+  const aliasOpts = options?.aliasOpts ?? getCategoryAliasOptions(categories);
+  if (targetCategory.parentId) {
+    const rawSub = (t.subCategory || '').trim();
+    const rawCat = (t.category || '').trim();
+    return (
+      (Boolean(rawSub) && doesBudgetMatchCategory(rawSub, targetCategory, aliasOpts)) ||
+      (Boolean(rawCat) && doesBudgetMatchCategory(rawCat, targetCategory, aliasOpts))
+    );
+  }
+  const canonicalParent = resolveCanonicalParent(t, categories, {
+    parentCats: options?.parentCats,
+    subCats: options?.subCats,
+    aliasOpts,
+  });
+  return canonicalParent.id.trim().toLowerCase() === targetCategory.id.trim().toLowerCase();
+}
+
+
+/**
  * Resolves the effective monthly target for any parent or sub-category (`BUG-BUD-07`):
  * - Non-budgetable categories (`income`, `transfers`, etc.) always resolve to `0`.
  * - An explicit entry with `amount <= 0` is treated as unset (`0`), never clobbering `subCategoryBudgetSum`.

@@ -450,6 +450,43 @@ export function isOrphanPendingTransaction(
   return ageDays !== null && ageDays > thresholdDays;
 }
 
+export interface OverviewTriageCounts {
+  reviewCount: number;
+  orphanPendingCount: number;
+}
+
+/**
+ * Computes Overview triage strip counts strictly scoped to `selectedMonth`
+ * (or across all transactions when `selectedMonth === 'all'`).
+ */
+export function computeOverviewTriageCounts(
+  transactions: Partial<Transaction>[],
+  selectedMonth: string,
+  duplicateTxnIds?: Set<string>,
+  todayIso?: string
+): OverviewTriageCounts {
+  let reviewCount = 0;
+  let orphanPendingCount = 0;
+
+  for (const t of transactions) {
+    const inSelected =
+      selectedMonth === 'all' || Boolean(t.date && t.date.startsWith(selectedMonth));
+    if (!inSelected) continue;
+
+    // Count flagged review items across ALL types (including transfers) so Overview matches TransactionsView
+    if (isTransactionNeedsReview(t, duplicateTxnIds)) {
+      reviewCount += 1;
+    }
+
+    // Watchdog: Pending rows older than 7 calendar days within the selected month (or all-time)
+    if (isOrphanPendingTransaction(t, todayIso)) {
+      orphanPendingCount += 1;
+    }
+  }
+
+  return { reviewCount, orphanPendingCount };
+}
+
 /**
  * Finds the closest sibling transaction matching a flagged duplicate for side-by-side triage.
  */

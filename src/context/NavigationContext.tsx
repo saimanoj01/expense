@@ -1,9 +1,28 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AppRoute } from '../types/navigation';
-import { parseHash, routeToHash, computeParentRoute, buildBreadcrumbs } from '../utils/navigation';
+import {
+  parseHash,
+  routeToHash,
+  computeParentRoute,
+  buildBreadcrumbs,
+  countScopedCategoryTransactions,
+  resolveCustomCategoryDisplayName,
+} from '../utils/navigation';
 import { preserveLedgerParamsOnMonthSwitch } from '../utils/ledgerUrlSync';
-import { Category, Transaction, DEFAULT_CATEGORIES } from '../services/storage';
+import { Category, Transaction } from '../services/storage';
 import { NavigationContext } from './NavigationContextDef';
+
+function areRoutesEqual(a: AppRoute, b: AppRoute): boolean {
+  return (
+    a.view === b.view &&
+    a.level === b.level &&
+    a.month === b.month &&
+    a.bucketId === b.bucketId &&
+    a.categoryId === b.categoryId &&
+    Boolean(a.isCategoryTransactions) === Boolean(b.isCategoryTransactions) &&
+    a.projectId === b.projectId
+  );
+}
 
 interface NavigationProviderProps {
   children: React.ReactNode;
@@ -56,12 +75,14 @@ export const NavigationProvider: React.FC<NavigationProviderProps> = ({
     }
 
     const parsed = parseHash(hash, activeMonthRef.current);
-    const d = Math.sign((parsed.level || 1) - (prevRouteRef.current.level || 1));
-    if (d !== 0) {
-      setDirection(d);
+    if (!areRoutesEqual(prevRouteRef.current, parsed)) {
+      const d = Math.sign((parsed.level || 1) - (prevRouteRef.current.level || 1));
+      if (d !== 0) {
+        setDirection(d);
+      }
+      prevRouteRef.current = parsed;
+      setCurrentRoute(parsed);
     }
-    prevRouteRef.current = parsed;
-    setCurrentRoute(parsed);
 
     // Sync project if present in query
     if (parsed.projectId && onSelectProjectRef.current) {
@@ -157,6 +178,17 @@ export const NavigationProvider: React.FC<NavigationProviderProps> = ({
     }
   }, [activeMonth, mainRef]);
 
+  // Replace current URL hash without pushing browser history while keeping NavigationContext in sync
+  const replaceHash = useCallback((nextHash: string) => {
+    const normalizedHash = nextHash.startsWith('#')
+      ? nextHash
+      : `#${nextHash.startsWith('/') ? nextHash : '/' + nextHash}`;
+    if (typeof window !== 'undefined' && window.location.hash !== normalizedHash) {
+      window.history.replaceState(null, '', normalizedHash);
+    }
+    syncHashState(normalizedHash);
+  }, [syncHashState]);
+
   // Go back helper
   const canGoBack = currentRoute.level > 1 || ['budgets', 'trends', 'reports', 'settings', 'transactions'].includes(currentRoute.view);
 
@@ -198,23 +230,25 @@ export const NavigationProvider: React.FC<NavigationProviderProps> = ({
 
   const breadcrumbs = useMemo(() => {
     let scopedCategoryTxnCount = categoryTxnCount;
+    let customCategoryName: string | undefined;
     if (currentRoute.categoryId && Array.isArray(monthTransactions)) {
-      const target = currentRoute.categoryId.toLowerCase();
-      const allCats = [...DEFAULT_CATEGORIES, ...categories];
-      const matchedCat = allCats.find(
-        c => c.id.toLowerCase() === target || c.name.toLowerCase() === target
+      scopedCategoryTxnCount = countScopedCategoryTransactions(
+        monthTransactions,
+        currentRoute.categoryId,
+        currentRoute.bucketId,
+        categories
       );
-      const matchId = matchedCat?.id.toLowerCase() || target;
-      const matchName = matchedCat?.name.toLowerCase() || target;
-      scopedCategoryTxnCount = monthTransactions.filter(t => {
-        const c = (t.category || '').toLowerCase();
-        const s = (t.subCategory || '').toLowerCase();
-        return c === matchId || c === matchName || s === matchId || s === matchName;
-      }).length;
+      customCategoryName = resolveCustomCategoryDisplayName(
+        monthTransactions,
+        currentRoute.categoryId,
+        currentRoute.bucketId,
+        categories
+      );
     }
     return buildBreadcrumbs(currentRoute, categories, {
       categoryTxnCount: scopedCategoryTxnCount,
       monthTxnCount,
+      customCategoryName,
     });
   }, [currentRoute, categories, monthTransactions, categoryTxnCount, monthTxnCount]);
 
@@ -222,11 +256,12 @@ export const NavigationProvider: React.FC<NavigationProviderProps> = ({
     currentRoute,
     breadcrumbs,
     navigate,
+    replaceHash,
     goBack,
     canGoBack,
     direction,
     mainRef,
-  }), [currentRoute, breadcrumbs, navigate, goBack, canGoBack, direction, mainRef]);
+  }), [currentRoute, breadcrumbs, navigate, replaceHash, goBack, canGoBack, direction, mainRef]);
 
   return (
     <NavigationContext.Provider value={value}>

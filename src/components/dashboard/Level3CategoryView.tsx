@@ -10,13 +10,18 @@ import {
 } from '../../services/storage';
 import { useNavigation } from '../../hooks/useNavigation';
 import { formatMoney, splitMoneyParts } from '../../utils/formatters';
+import { bucketOf } from '../../utils/categorizer';
 import {
   deriveCategoryBucket,
   isRefundTransaction,
-  doesBudgetMatchCategory,
+  doesTransactionMatchCategory,
   getCategoryAliasOptions,
+  mergeCategoriesWithDefaults,
+  resolveCanonicalParent,
+  resolveCategoryById,
   resolveEffectiveCategoryBudget,
 } from '../../utils/metrics';
+import { toBucketRouteSlug } from '../../utils/navigation';
 import { normalizeMerchantPayee } from '../../utils/trendsAnalytics';
 import { DailySpendTimeline } from './DailySpendTimeline';
 import { BUCKETS, bucketColor, negativeColor } from '../../theme/buckets';
@@ -75,31 +80,33 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
     month !== 'all' && isTransactionMonthLocked(`${month}-01`, locks);
   const periodMultiplier = month === 'all' ? Math.max(1, activeMonthsCount || 1) : 1;
 
-  const effectiveCategories = useMemo(() => {
-    const map = new Map<string, Category>();
-    DEFAULT_CATEGORIES.forEach(c => map.set(c.id, c));
-    categories.forEach(c => map.set(c.id, c));
-    return Array.from(map.values());
-  }, [categories]);
+  const effectiveCategories = useMemo(
+    () => mergeCategoriesWithDefaults(categories, DEFAULT_CATEGORIES),
+    [categories]
+  );
 
+  const parentCats = useMemo(
+    () => effectiveCategories.filter(c => !c.parentId),
+    [effectiveCategories]
+  );
+  const subCats = useMemo(
+    () => effectiveCategories.filter(c => Boolean(c.parentId)),
+    [effectiveCategories]
+  );
   const aliasOpts = useMemo(
     () => getCategoryAliasOptions(effectiveCategories),
     [effectiveCategories]
   );
-  const defaultAliasOpts = useMemo(() => getCategoryAliasOptions(DEFAULT_CATEGORIES), []);
 
-  const isKnownCategory = useMemo(() => {
-    return (
-      categories.some(c => doesBudgetMatchCategory(categoryId, c, aliasOpts)) ||
-      DEFAULT_CATEGORIES.some(c => doesBudgetMatchCategory(categoryId, c, defaultAliasOpts))
-    );
-  }, [categories, categoryId, aliasOpts, defaultAliasOpts]);
+  const matchedCategory = useMemo(
+    () => resolveCategoryById(categoryId, effectiveCategories, aliasOpts),
+    [categoryId, effectiveCategories, aliasOpts]
+  );
 
-  const category = useMemo(() => {
-    const match =
-      categories.find(c => doesBudgetMatchCategory(categoryId, c, aliasOpts)) ||
-      DEFAULT_CATEGORIES.find(c => doesBudgetMatchCategory(categoryId, c, defaultAliasOpts));
-    if (match) return match;
+  const isKnownCategory = Boolean(matchedCategory);
+
+  const baseCategory = useMemo(() => {
+    if (matchedCategory) return matchedCategory;
 
     return {
       id: categoryId,
@@ -107,84 +114,120 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
       emoji: '🏷️',
       color: bucketColor('fixed'),
     };
-  }, [categories, categoryId, aliasOpts, defaultAliasOpts]);
+  }, [matchedCategory, categoryId]);
 
   const derivedBucketId: SpendingBucket = useMemo(
-    () => deriveCategoryBucket(category.id || category.name, category),
-    [category]
+    () => deriveCategoryBucket(baseCategory.id || baseCategory.name, baseCategory),
+    [baseCategory]
   );
 
   // Respect source bucket (?fromBucket=) when drilled in from Level2BucketView
-  const { bucketRouteSlug, bucketLabel, accentColor } = useMemo(() => {
-    const rawFrom = currentRoute.bucketId?.toLowerCase();
-    if (rawFrom === 'fixed') {
+  const { scopedBucket, bucketRouteSlug, bucketLabel, accentColor } = useMemo(() => {
+    const normalizedFrom = toBucketRouteSlug(currentRoute.bucketId);
+    if (normalizedFrom === 'fixed') {
       return {
+        scopedBucket: 'fixed' as SpendingBucket,
         bucketRouteSlug: 'fixed',
         bucketLabel: BUCKETS.fixed.label,
         accentColor: bucketColor('fixed'),
       };
     }
-    if (rawFrom === 'variable' || rawFrom === 'flexible') {
+    if (normalizedFrom === 'variable') {
       return {
+        scopedBucket: 'flexible' as SpendingBucket,
         bucketRouteSlug: 'variable',
         bucketLabel: BUCKETS.flexible.label,
         accentColor: bucketColor('flexible'),
       };
     }
-    if (rawFrom === 'non-monthly' || rawFrom === 'nonmonthly' || rawFrom === 'irregular') {
+    if (normalizedFrom === 'non-monthly') {
       return {
+        scopedBucket: 'non-monthly' as SpendingBucket,
         bucketRouteSlug: 'non-monthly',
         bucketLabel: BUCKETS['non-monthly'].label,
         accentColor: bucketColor('non-monthly'),
       };
     }
-    if (rawFrom === 'income' || rawFrom === 'inflow') {
+    if (normalizedFrom === 'income') {
       return {
+        scopedBucket: null as SpendingBucket | null,
         bucketRouteSlug: 'income',
         bucketLabel: 'Income & saved',
         accentColor: bucketColor('saved'),
       };
     }
     return {
-      bucketRouteSlug: derivedBucketId === 'flexible' ? 'variable' : derivedBucketId,
+      scopedBucket: null as SpendingBucket | null,
+      bucketRouteSlug: toBucketRouteSlug(derivedBucketId) || 'variable',
       bucketLabel: BUCKETS[derivedBucketId]?.label || 'Variable',
       accentColor: bucketColor(derivedBucketId),
     };
   }, [currentRoute.bucketId, derivedBucketId]);
 
+  const isScopedToNonHomeBucket = Boolean(scopedBucket && scopedBucket !== derivedBucketId);
+
   const monthlyBudget = useMemo(() => {
-    return resolveEffectiveCategoryBudget(category.id, budgets, effectiveCategories)
+    return resolveEffectiveCategoryBudget(baseCategory.id, budgets, effectiveCategories)
       .effectiveBudget;
-  }, [budgets, category.id, effectiveCategories]);
+  }, [budgets, baseCategory.id, effectiveCategories]);
 
-  const budget = monthlyBudget * periodMultiplier;
+  // Guardrail G5: Only apply the category's home-bucket budget when unscoped or viewing its home bucket
+  const budget = isScopedToNonHomeBucket ? 0 : monthlyBudget * periodMultiplier;
 
-  const childSubCats = useMemo(
-    () => effectiveCategories.filter(c => c.parentId === category.id),
-    [effectiveCategories, category.id]
-  );
-
-  const categoryTransactions = useMemo(() => {
+  const allCategoryTransactions = useMemo(() => {
     return transactions.filter(t => {
       const matchMonth = month === 'all' || (t.date && t.date.startsWith(month));
       if (!matchMonth) return false;
       if (t.type !== 'expense' && !isRefundTransaction(t)) return false;
 
-      const matchParent =
-        doesBudgetMatchCategory(t.category, category, aliasOpts) ||
-        Boolean(t.subCategory && doesBudgetMatchCategory(t.subCategory, category, aliasOpts));
-
-      const matchChild =
-        childSubCats.length > 0 &&
-        childSubCats.some(
-          sub =>
-            doesBudgetMatchCategory(t.subCategory, sub, aliasOpts) ||
-            doesBudgetMatchCategory(t.category, sub, aliasOpts)
-        );
-
-      return matchParent || matchChild;
+      return doesTransactionMatchCategory(t, baseCategory, effectiveCategories, {
+        parentCats,
+        subCats,
+        aliasOpts,
+      });
     });
-  }, [transactions, month, category, aliasOpts, childSubCats]);
+  }, [transactions, month, baseCategory, effectiveCategories, parentCats, subCats, aliasOpts]);
+
+  const categoryTransactions = useMemo(() => {
+    if (!scopedBucket) return allCategoryTransactions;
+    return allCategoryTransactions.filter(
+      t => bucketOf(t, effectiveCategories) === scopedBucket
+    );
+  }, [allCategoryTransactions, scopedBucket, effectiveCategories]);
+
+  const category = useMemo(() => {
+    if (matchedCategory) return matchedCategory;
+    const sampleTxn = categoryTransactions[0] ?? allCategoryTransactions[0];
+    if (!sampleTxn) return baseCategory;
+    const inferredName = resolveCanonicalParent(sampleTxn, effectiveCategories, {
+      parentCats,
+      subCats,
+      aliasOpts,
+    }).name;
+    return inferredName ? { ...baseCategory, name: inferredName } : baseCategory;
+  }, [
+    matchedCategory,
+    categoryTransactions,
+    allCategoryTransactions,
+    baseCategory,
+    effectiveCategories,
+    parentCats,
+    subCats,
+    aliasOpts,
+  ]);
+
+  const allCategoryTotalSpent = useMemo(() => {
+    let rawNet = 0;
+    for (const t of allCategoryTransactions) {
+      const amt = Number(t.amount) || 0;
+      rawNet += isRefundTransaction(t) ? -amt : amt;
+    }
+    return Math.max(0, rawNet);
+  }, [allCategoryTransactions]);
+
+  const hasOtherBucketTxns = Boolean(
+    scopedBucket && allCategoryTransactions.length > categoryTransactions.length
+  );
 
   const { totalSpent, categoryRefundTotal } = useMemo(() => {
     let rawNet = 0;
@@ -289,7 +332,7 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
       ? ` across ${periodMultiplier} active mo${periodMultiplier === 1 ? '' : 's'}`
       : '';
 
-  if (categories.length > 0 && !isKnownCategory && categoryTransactions.length === 0 && budget === 0) {
+  if (categories.length > 0 && !isKnownCategory && allCategoryTransactions.length === 0 && budget === 0) {
     return (
       <div
         data-testid="level3-category-view"
@@ -379,12 +422,43 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
                 />
               )}
             </div>
+            {hasOtherBucketTxns && (
+              <p className="text-label text-muted-foreground tabular-nums num">
+                Showing {bucketLabel} only ·{' '}
+                <button
+                  type="button"
+                  data-testid="view-all-category-buckets-btn"
+                  onClick={() =>
+                    navigate(`#/month/${month}/category/${encodeURIComponent(category.id)}`)
+                  }
+                  className="text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground transition-colors focus-visible:ring-2 ring-ring/40 rounded"
+                >
+                  View all {category.name} ({formatMoney(allCategoryTotalSpent)})
+                </button>
+              </p>
+            )}
           </div>
         ) : (
-          <p className="text-body text-muted-foreground">
+          <p className="text-body text-muted-foreground tabular-nums num">
             {categoryTransactions.length} transaction
-            {categoryTransactions.length !== 1 ? 's' : ''}{' '}
+            {categoryTransactions.length !== 1 ? 's' : ''}
+            {scopedBucket ? ` in ${bucketLabel}` : ''}{' '}
             {month === 'all' ? 'recorded' : 'this month'}
+            {hasOtherBucketTxns && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  data-testid="view-all-category-buckets-btn"
+                  onClick={() =>
+                    navigate(`#/month/${month}/category/${encodeURIComponent(category.id)}`)
+                  }
+                  className="text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground transition-colors focus-visible:ring-2 ring-ring/40 rounded"
+                >
+                  View all {category.name} ({formatMoney(allCategoryTotalSpent)})
+                </button>
+              </>
+            )}
           </p>
         )}
       </div>
@@ -423,6 +497,9 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
                 m.name === 'Unspecified Payee'
                   ? ''
                   : `&q=${encodeURIComponent(m.name)}`;
+              const bucketParam = scopedBucket
+                ? `&bucket=${encodeURIComponent(scopedBucket)}`
+                : '';
               return (
                 <button
                   key={m.name}
@@ -432,7 +509,7 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
                     navigate(
                       `#/transactions?month=${month}&cat=${encodeURIComponent(
                         category.id
-                      )}${qParam}`
+                      )}${bucketParam}${qParam}`
                     )
                   }
                   className="w-full min-h-[44px] py-2 px-2 -mx-2 rounded-[10px] hover:bg-surface2 transition-colors flex items-center justify-between gap-3 text-body text-left focus-visible:ring-2 ring-ring/40"
@@ -490,7 +567,9 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
           <p className="py-6 text-body text-muted-foreground">
             {searchTerm
               ? `No transactions match "${searchTerm}".`
-              : 'No transactions recorded for this category.'}
+              : scopedBucket
+                ? `No transactions recorded for this category in ${bucketLabel}.`
+                : 'No transactions recorded for this category.'}
           </p>
         ) : (
           <div className="divide-y divide-border">
@@ -637,11 +716,14 @@ export const Level3CategoryView: React.FC<Level3CategoryViewProps> = ({
           <button
             type="button"
             data-testid="view-category-ledger-btn"
-            onClick={() =>
+            onClick={() => {
+              const bucketQuery = scopedBucket
+                ? `?bucket=${encodeURIComponent(scopedBucket)}`
+                : '';
               navigate(
-                `#/month/${month}/category/${encodeURIComponent(category.id)}/transactions`
-              )
-            }
+                `#/month/${month}/category/${encodeURIComponent(category.id)}/transactions${bucketQuery}`
+              );
+            }}
             className="inline-flex items-center gap-1.5 text-body font-medium text-muted-foreground hover:text-foreground transition-colors focus-visible:ring-2 ring-ring/40 rounded px-1 -mx-1"
           >
             <span>Open in Transactions</span>
