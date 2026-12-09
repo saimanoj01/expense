@@ -18,10 +18,7 @@ const ingestCliPy = path.join(
   repoRoot,
   '.agents/skills/expense-ingest/scripts/ingest_transactions.py'
 );
-const ingestRunnerMjs = path.join(
-  repoRoot,
-  '.agents/skills/expense-ingest/scripts/ingest_runner.mjs'
-);
+const ingestRunnerMjs = path.join(repoRoot, 'scripts/ingest_runner.mjs');
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebula-amzn-gmail-'));

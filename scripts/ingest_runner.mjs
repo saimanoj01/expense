@@ -42,7 +42,7 @@ if (typeof module.registerHooks === 'function') {
 }
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(scriptDir, '..', '..', '..', '..');
+const repoRoot = path.resolve(scriptDir, '..');
 
 const { LocalStorageAdapter, GoogleSheetsAdapter, DEFAULT_CATEGORIES } = await import(
   pathToFileURL(path.join(repoRoot, 'src/services/storage.ts')).href

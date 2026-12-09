@@ -28,9 +28,9 @@ Options:
   --help, -h                  Show this help message
 
 Safety:
-  - Executes only the checked-in `ingest_runner.mjs` sibling file (no inline `node -e`, no shell=True).
+  - Executes only the checked-in repo `scripts/ingest_runner.mjs` file (no inline `node -e`, no shell=True).
   - Passes an explicit environment variable allowlist to the Node runner.
-  - Hardcodes Google OAuth token endpoint (`https://oauth2.googleapis.com/token`) inside `ingest_runner.mjs`.
+  - Hardcodes Google OAuth token endpoint (`https://oauth2.googleapis.com/token`) inside `scripts/ingest_runner.mjs`.
   - Requires explicit `--apply` before performing live Google Sheets writes (`--spreadsheet-id`).
 """
 
@@ -226,8 +226,8 @@ def build_child_env(include_sa_env=False):
 
 
 def run_ingestion_engine(repo_root, request, options):
-    """Execute the checked-in TypeScript ingestion runner (`ingest_runner.mjs`)."""
-    runner_path = Path(__file__).resolve().parent / "ingest_runner.mjs"
+    """Execute the checked-in TypeScript ingestion runner (`scripts/ingest_runner.mjs`)."""
+    runner_path = Path(repo_root).resolve() / "scripts" / "ingest_runner.mjs"
     if not runner_path.is_file():
         raise RuntimeError(f"Checked-in Node runner script not found: {runner_path}")
 
