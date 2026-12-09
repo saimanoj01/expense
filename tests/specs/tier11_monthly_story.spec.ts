@@ -303,7 +303,7 @@ test.describe('Tier 11: The Monthly Financial Story & Cash Flow Analytics', () =
     await expect(reportsWorkspace).toBeVisible();
     await expect(page.getByTestId('print-report-btn')).toBeVisible();
     await expect(page.getByTestId('download-csv-btn')).toBeVisible();
-    await expect(page.getByTestId('monthly-report-sheet')).toContainText('Nebula Financial Statement');
+    await expect(page.getByTestId('monthly-report-sheet')).toContainText('Nidhi Financial Statement');
   });
 
   test('12. Transfer transactions are strictly excluded from income, expenses, and net savings', async ({ page }) => {

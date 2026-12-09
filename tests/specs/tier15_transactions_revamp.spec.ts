@@ -751,7 +751,7 @@ test.describe('Tier 15: Sprint 2 Transactions Workspace Revamp & Bug Fixes (BUG-
     const downloadPromise = page.waitForEvent('download');
     await page.getByTestId('export-csv-btn').click();
     const download = await downloadPromise;
-    expect(download.suggestedFilename()).toBe('nebula-transactions-2026-11.csv');
+    expect(download.suggestedFilename()).toBe('nidhi-transactions-2026-11.csv');
 
     const checkWrappedDotViolations = () =>
       page.evaluate(() => {

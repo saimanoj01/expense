@@ -46,11 +46,19 @@ export function Navbar({
         }
         className="flex items-center gap-2 min-w-0 text-left focus-visible:ring-2 ring-ring/40 rounded-[10px]"
       >
-        <div className="w-7 h-7 rounded-[8px] bg-surface2 border border-border text-foreground flex items-center justify-center font-semibold text-label shrink-0">
-          {(activeProject?.name || 'N').charAt(0).toUpperCase()}
-        </div>
+        {isAuthenticated ? (
+          <div className="w-7 h-7 rounded-[8px] bg-surface2 border border-border text-foreground flex items-center justify-center font-semibold text-label shrink-0">
+            {(activeProject?.name || 'N').charAt(0).toUpperCase()}
+          </div>
+        ) : (
+          <img
+            src={`${import.meta.env.BASE_URL}icon-192.png`}
+            alt="Nidhi"
+            className="w-7 h-7 rounded-[8px] border border-[hsl(var(--gold)/0.3)] object-cover shrink-0"
+          />
+        )}
         <span className="font-semibold text-body text-foreground truncate max-w-[180px]">
-          {isAuthenticated ? activeProject?.name || 'Workspace' : 'Nebula'}
+          {isAuthenticated ? activeProject?.name || 'Workspace' : 'Nidhi'}
         </span>
       </button>
 

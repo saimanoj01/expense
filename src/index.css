@@ -35,6 +35,9 @@
     --c-nonmonthly: 38 92% 62%;    /* #F5B544 */
     --c-saved: 152 62% 52%;        /* #3DD68C */
     --c-negative: 357 85% 64%;     /* #F2555A, overspend/deficit only */
+    /* Nidhi obsidian & warm gold brand accents */
+    --gold: 40 72% 67%;            /* #E8C170 champagne gold */
+    --gold-bright: 38 90% 62%;     /* #F5B544 amber gold */
     --radius: 14px;
   }
   .light {
@@ -65,6 +68,9 @@
     --c-nonmonthly: 36 84% 43%;    /* #C98712 */
     --c-saved: 156 80% 36%;        /* #12A26A */
     --c-negative: 357 70% 54%;     /* #DC3B41 */
+    /* Nidhi burnished gold accents tuned for light surfaces */
+    --gold: 38 74% 40%;
+    --gold-bright: 36 82% 44%;
   }
 
   body {
@@ -168,10 +174,50 @@
     }
   }
 
+  .nidhi-gold-hairline {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      hsl(var(--gold) / 0.52) 50%,
+      transparent 100%
+    );
+  }
+
+  .nidhi-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .nidhi-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      transparent 28%,
+      hsl(var(--gold) / 0.34) 50%,
+      transparent 72%
+    );
+    transform: translateX(-140%);
+    transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .nidhi-shimmer:hover::after,
+  .nidhi-shimmer:focus-visible::after {
+    transform: translateX(140%);
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .ledger-row-actions,
-    .ledger-tag-remove {
+    .ledger-tag-remove,
+    .nidhi-shimmer::after {
       transition: none;
+      transform: none;
+    }
+
+    .nidhi-shimmer::after {
+      display: none;
     }
   }
 }

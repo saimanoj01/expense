@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, LayoutGroup, useReducedMotion } from 'framer-motion';
 import {
   Search,
   LayoutDashboard,
@@ -21,6 +21,7 @@ import {
 import { useNavigation } from '../../hooks/useNavigation';
 import { formatMonthLabel, getCurrentLocalMonth } from '../../utils/navigation';
 import { isNonBudgetableCategory } from '../../utils/metrics';
+import { spring } from '../../theme/motion';
 import {
   resolveTransactionAccount,
   getCanonicalAccountKey,
@@ -72,6 +73,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onExportFullCsv,
 }) => {
   const { currentRoute, navigate } = useNavigation();
+  const prefersReduced = useReducedMotion();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -511,9 +513,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             transition={{ duration: 0.14 }}
             className="relative w-full max-w-xl bg-card border border-border rounded-[14px] shadow-2xl overflow-hidden flex flex-col z-10"
           >
+            <span
+              aria-hidden="true"
+              className="nidhi-gold-hairline pointer-events-none absolute inset-x-4 top-0 h-px z-20"
+            />
             {/* Search Input Bar */}
             <div className="flex items-center gap-3 px-4 py-3 border-b border-border bg-surface2/50">
-              <Search className="w-4 h-4 text-muted-foreground shrink-0" />
+              <Search className="w-4 h-4 text-[hsl(var(--gold))] shrink-0" />
               <input
                 ref={inputRef}
                 type="text"
@@ -540,64 +546,70 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             </div>
 
             {/* List Results */}
-            <div
-              ref={listRef}
-              className="max-h-80 overflow-y-auto custom-scrollbar p-2 space-y-1"
-            >
-              {filteredItems.length === 0 ? (
-                <div className="py-8 text-center text-muted-foreground text-label">
-                  No matching commands or categories found.
-                </div>
-              ) : (
-                filteredItems.map((item, index) => {
-                  const isSelected = index === selectedIndex;
-                  const Icon = item.icon;
+            <LayoutGroup id="cmd-palette">
+              <div
+                ref={listRef}
+                className="max-h-80 overflow-y-auto custom-scrollbar p-2 space-y-1"
+              >
+                {filteredItems.length === 0 ? (
+                  <div className="py-8 text-center text-muted-foreground text-label">
+                    No matching commands or categories found.
+                  </div>
+                ) : (
+                  filteredItems.map((item, index) => {
+                    const isSelected = index === selectedIndex;
+                    const Icon = item.icon;
 
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-cmd-idx={index}
-                      data-testid={`command-item-${item.id}`}
-                      onClick={() => {
-                        onClose();
-                        item.action();
-                      }}
-                      onMouseEnter={() => setSelectedIndex(index)}
-                      className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] text-left transition-colors ${
-                        isSelected
-                          ? 'bg-surface2 text-foreground border border-border'
-                          : 'text-foreground hover:bg-surface2/60 border border-transparent'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`p-1.5 rounded-[8px] shrink-0 ${
-                            isSelected
-                              ? 'bg-primary text-primary-foreground'
-                              : 'bg-surface2 text-muted-foreground'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4" />
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-cmd-idx={index}
+                        data-testid={`command-item-${item.id}`}
+                        onClick={() => {
+                          onClose();
+                          item.action();
+                        }}
+                        onMouseEnter={() => setSelectedIndex(index)}
+                        className="relative w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] text-left text-foreground transition-colors"
+                      >
+                        {isSelected && (
+                          <motion.span
+                            layoutId="cmd-active-pill"
+                            aria-hidden="true"
+                            transition={prefersReduced ? { duration: 0 } : spring}
+                            className="pointer-events-none absolute inset-0 rounded-[10px] bg-surface2 border border-[hsl(var(--gold)/0.28)] z-0"
+                          />
+                        )}
+                        <div className="relative z-10 flex items-center gap-3 min-w-0">
+                          <div
+                            className={`p-1.5 rounded-[8px] shrink-0 transition-colors ${
+                              isSelected
+                                ? 'bg-primary text-primary-foreground'
+                                : 'bg-surface2 text-muted-foreground'
+                            }`}
+                          >
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 truncate">
+                            <p className="text-body font-medium truncate">{item.title}</p>
+                            {item.subtitle && (
+                              <p className="text-label text-muted-foreground truncate">
+                                {item.subtitle}
+                              </p>
+                            )}
+                          </div>
                         </div>
-                        <div className="min-w-0 truncate">
-                          <p className="text-body font-medium truncate">{item.title}</p>
-                          {item.subtitle && (
-                            <p className="text-label text-muted-foreground truncate">
-                              {item.subtitle}
-                            </p>
-                          )}
-                        </div>
-                      </div>
 
-                      <span className="text-label px-1.5 py-0.5 rounded bg-surface2 text-muted-foreground shrink-0 border border-border/60">
-                        {item.category}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
+                        <span className="relative z-10 text-label px-1.5 py-0.5 rounded bg-surface2 text-muted-foreground shrink-0 border border-border/60">
+                          {item.category}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </LayoutGroup>
 
             {/* Footer Navigation Hints */}
             <div className="px-4 py-2 border-t border-border bg-surface2/40 flex items-center justify-between text-label text-muted-foreground">

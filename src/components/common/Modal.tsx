@@ -122,6 +122,10 @@ export function Modal({
         }
         onClick={e => e.stopPropagation()}
       >
+        <span
+          aria-hidden="true"
+          className="nidhi-gold-hairline pointer-events-none absolute inset-x-4 top-0 h-px print:hidden"
+        />
         {isSheet && (
           <div className="sm:hidden w-10 h-1 rounded-full bg-border mx-auto mb-4" />
         )}

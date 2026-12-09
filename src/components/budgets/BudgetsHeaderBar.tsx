@@ -6,6 +6,9 @@ import {
   formatBudgetPeriodTitle,
   formatLongMonthYear,
 } from '../../utils/budgetPlanning';
+import { RollingNumber } from '../motion/RollingNumber';
+import { VaultProgressBar } from '../motion/VaultProgressBar';
+import { negativeColor } from '../../theme/buckets';
 import type { BudgetReconciliation } from '../../utils/budgetPlanning';
 import type { MonthPhaseInfo, SafeToSpendRunway } from '../../utils/metrics';
 
@@ -176,7 +179,11 @@ export const BudgetsHeaderBar: React.FC<BudgetsHeaderBarProps> = ({
       )}
 
       {/* Row 2: 3-Column KPI Strip + Reconciliation + Income/Runway Anchor */}
-      <div className="rounded-[12px] border border-border bg-card px-2.5 py-1.5 sm:px-4 sm:py-2.5 space-y-1">
+      <div className="relative overflow-hidden rounded-[12px] border border-border bg-card px-2.5 py-1.5 sm:px-4 sm:py-2.5 space-y-1">
+        <span
+          aria-hidden="true"
+          className="nidhi-gold-hairline pointer-events-none absolute inset-x-6 top-0 h-px print:hidden"
+        />
         <div className="grid grid-cols-3 gap-1.5 sm:gap-6 items-start">
           <div className="min-w-0">
             <span className="text-[10px] sm:text-label text-muted-foreground block truncate">
@@ -186,7 +193,7 @@ export const BudgetsHeaderBar: React.FC<BudgetsHeaderBarProps> = ({
               data-testid="kpi-total-budget"
               className="text-[13px] sm:text-heading font-semibold tabular-nums num text-foreground truncate"
             >
-              {formatCurrency(totalBudget)}
+              <RollingNumber value={formatCurrency(totalBudget)} />
             </p>
           </div>
 
@@ -198,7 +205,7 @@ export const BudgetsHeaderBar: React.FC<BudgetsHeaderBarProps> = ({
               data-testid="kpi-budgeted-spent"
               className="text-[13px] sm:text-heading font-semibold tabular-nums num text-foreground truncate"
             >
-              {formatCurrency(displayedSpent)}
+              <RollingNumber value={formatCurrency(displayedSpent)} />
             </p>
           </div>
 
@@ -210,7 +217,7 @@ export const BudgetsHeaderBar: React.FC<BudgetsHeaderBarProps> = ({
               data-testid="kpi-budget-remaining"
               className={`text-[13px] sm:text-heading font-semibold tabular-nums num truncate ${remainingToneClass}`}
             >
-              {formatCurrency(displayedRemaining)}
+              <RollingNumber value={formatCurrency(displayedRemaining)} />
             </p>
           </div>
         </div>
@@ -218,25 +225,18 @@ export const BudgetsHeaderBar: React.FC<BudgetsHeaderBarProps> = ({
         {/* 6px Overall Budgeted Progress Bar */}
         {totalBudget > 0 && (
           <div className="space-y-1">
-            <div className="relative h-1.5 w-full bg-surface2 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-200 ${
-                  reconciliation.budgetedSpent > totalBudget
-                    ? 'bg-negative'
-                    : 'bg-foreground'
-                }`}
-                style={{
-                  width: `${Math.min(100, Math.max(0, reconciliation.budgetedUtilizationPct))}%`,
-                }}
-              />
-              {overallPaceTickPct !== null && (
-                <div
-                  style={{ left: `${overallPaceTickPct}%` }}
-                  className="absolute top-0 bottom-0 w-[2px] bg-faint pointer-events-none"
-                  title="Elapsed month pace"
-                />
-              )}
-            </div>
+            <VaultProgressBar
+              percent={reconciliation.budgetedUtilizationPct}
+              fillColor={
+                reconciliation.budgetedSpent > totalBudget
+                  ? negativeColor()
+                  : 'hsl(var(--foreground))'
+              }
+              heightClass="h-1.5"
+              trackClassName="bg-surface2"
+              pacePercent={overallPaceTickPct}
+              showGoldTip={reconciliation.budgetedSpent <= totalBudget}
+            />
             <div className="flex items-center justify-between gap-2 text-[11px] leading-4 text-muted-foreground tabular-nums num">
               <div className="flex items-center gap-2 min-w-0 truncate">
                 <span className="truncate">

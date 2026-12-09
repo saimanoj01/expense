@@ -2,10 +2,41 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0" />
-    <meta name="description" content="Decentralized Expense Tracker & Budget Planning app running serverless with Google Workspace integration." />
-    <title>Expense Tracker & Budget Planning</title>
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0B0C0F" />
+    <script>
+      (function () {
+        var theme = 'dark';
+        try {
+          var saved = localStorage.getItem('expense_theme');
+          if (saved === 'light' || saved === 'dark') theme = saved;
+        } catch (e) {
+          /* private mode: keep the default */
+        }
+        var root = document.documentElement;
+        root.classList.remove('dark', 'light');
+        root.classList.add(theme);
+        var scheme = document.querySelector('meta[name="color-scheme"]');
+        if (scheme) scheme.setAttribute('content', theme);
+        var themeColor = document.querySelector('meta[name="theme-color"]');
+        if (themeColor) themeColor.setAttribute('content', theme === 'light' ? '#FAFAF9' : '#0B0C0F');
+      })();
+    </script>
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Nidhi" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Nidhi — Calm personal finance, in your own Sheet. Serverless budgeting & wealth tracking with Google Workspace." />
+    <meta property="og:title" content="Nidhi — Calm Personal Finance" />
+    <meta property="og:description" content="Calm personal finance, in your own Sheet. Track spending, plan budgets, and keep what matters." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="./og-banner.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <title>Nidhi — Calm Personal Finance</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&display=swap" rel="stylesheet">

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import {
   LayoutDashboard,
   Receipt,
@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useNavigation } from '../../hooks/useNavigation';
 import { getCurrentLocalMonth } from '../../utils/navigation';
+import { dur, ease, spring } from '../../theme/motion';
 import type { Project } from '../../services/storage';
 
 interface UserProfile {
@@ -62,6 +63,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   className = '',
 }) => {
   const { currentRoute, navigate } = useNavigation();
+  const prefersReduced = useReducedMotion();
+  const pillTransition = prefersReduced ? { duration: 0 } : spring;
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -237,154 +240,193 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Workspace Switcher Floating Popover (Guardrail G2: data-popover="true") */}
-        {showWorkspaceMenu && !collapsed && (
-          <div
-            data-testid="workspace-switcher-popover"
-            data-popover="true"
-            role="menu"
-            className="absolute left-2.5 right-2.5 top-[52px] z-50 rounded-[12px] bg-popover border border-border shadow-xl p-1.5 space-y-1"
-          >
-            <div className="px-2 py-1 text-eyebrow uppercase text-muted-foreground">
-              Workspaces
-            </div>
-            <div className="max-h-48 overflow-y-auto custom-scrollbar space-y-0.5">
-              {projects.map(p => {
-                const isSelected = p.id === activeProject?.id;
-                return (
+        <AnimatePresence>
+          {showWorkspaceMenu && !collapsed && (
+            <motion.div
+              data-testid="workspace-switcher-popover"
+              data-popover="true"
+              role="menu"
+              initial={prefersReduced ? false : { opacity: 0.01, scale: 0.96, y: -4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={prefersReduced ? undefined : { opacity: 0, scale: 0.96, y: -4 }}
+              transition={{ duration: dur.micro, ease }}
+              className="origin-top absolute left-2.5 right-2.5 top-[52px] z-50 rounded-[12px] bg-popover border border-border shadow-xl p-1.5 space-y-1 overflow-hidden"
+            >
+              <span
+                aria-hidden="true"
+                className="nidhi-gold-hairline pointer-events-none absolute inset-x-3 top-0 h-px"
+              />
+              <div className="px-2 py-1 text-eyebrow uppercase text-muted-foreground">
+                Workspaces
+              </div>
+              <div className="max-h-48 overflow-y-auto custom-scrollbar space-y-0.5">
+                {projects.map(p => {
+                  const isSelected = p.id === activeProject?.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="menuitem"
+                      data-testid={`workspace-option-${p.id}`}
+                      onClick={() => {
+                        setShowWorkspaceMenu(false);
+                        if (!isSelected) {
+                          onSelectProject?.(p.id);
+                        }
+                      }}
+                      className={`w-full h-9 px-2.5 rounded-[8px] flex items-center justify-between gap-2 text-body transition-colors ${
+                        isSelected
+                          ? 'bg-surface2 text-foreground font-medium'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-surface2/60'
+                      }`}
+                    >
+                      <span className="truncate">{p.name}</span>
+                      {isSelected && <Check className="w-3.5 h-3.5 text-[hsl(var(--gold))] shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {onOpenCreateProject && (
+                <div className="pt-1 border-t border-border/60">
                   <button
-                    key={p.id}
                     type="button"
                     role="menuitem"
-                    data-testid={`workspace-option-${p.id}`}
+                    data-testid="sidebar-new-workspace-btn"
                     onClick={() => {
                       setShowWorkspaceMenu(false);
-                      if (!isSelected) {
-                        onSelectProject?.(p.id);
-                      }
+                      onOpenCreateProject();
                     }}
-                    className={`w-full h-9 px-2.5 rounded-[8px] flex items-center justify-between gap-2 text-body transition-colors ${
-                      isSelected
-                        ? 'bg-surface2 text-foreground font-medium'
-                        : 'text-muted-foreground hover:text-foreground hover:bg-surface2/60'
-                    }`}
+                    className="w-full h-9 px-2.5 rounded-[8px] flex items-center gap-2 text-label font-medium text-foreground hover:bg-surface2 transition-colors"
                   >
-                    <span className="truncate">{p.name}</span>
-                    {isSelected && <Check className="w-3.5 h-3.5 text-foreground shrink-0" />}
+                    <FolderPlus className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    <span>New Workspace…</span>
                   </button>
-                );
-              })}
-            </div>
-
-            {onOpenCreateProject && (
-              <div className="pt-1 border-t border-border/60">
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="sidebar-new-workspace-btn"
-                  onClick={() => {
-                    setShowWorkspaceMenu(false);
-                    onOpenCreateProject();
-                  }}
-                  className="w-full h-9 px-2.5 rounded-[8px] flex items-center gap-2 text-label font-medium text-foreground hover:bg-surface2 transition-colors"
-                >
-                  <FolderPlus className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                  <span>New Workspace…</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Primary Navigation Items (36px rows) */}
-      <nav className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto custom-scrollbar">
-        {activeProject &&
-          navItems.map(item => {
-            const Icon = item.icon;
-            const showReviewBadge = item.id === 'transactions' && totalReviewCount > 0;
-            const badgeText = totalReviewCount > 99 ? '99+' : String(totalReviewCount);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`nav-item-${item.id}`}
-                onClick={() => navigate(item.route)}
-                className={`relative w-full h-9 flex items-center gap-3 px-2.5 rounded-[10px] text-body font-medium transition-colors focus-visible:ring-2 ring-ring/40 ${
-                  item.isActive
-                    ? 'bg-surface2 text-foreground'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-surface2/60'
-                } ${collapsed ? 'justify-center px-0' : ''}`}
-                title={
-                  collapsed
-                    ? showReviewBadge
-                      ? `${item.label} (${totalReviewCount} needs review)`
-                      : item.label
-                    : undefined
-                }
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                {!collapsed && <span className="truncate">{item.label}</span>}
-                {showReviewBadge &&
-                  (collapsed ? (
-                    <span
-                      data-testid="sidebar-review-badge"
-                      className="absolute top-1 right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-warning text-background text-[9px] font-bold flex items-center justify-center leading-none tabular-nums"
+      <LayoutGroup id="sidebar-nav">
+        {/* Primary Navigation Items (36px rows) */}
+        <nav className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto custom-scrollbar">
+          {activeProject &&
+            navItems.map(item => {
+              const Icon = item.icon;
+              const showReviewBadge = item.id === 'transactions' && totalReviewCount > 0;
+              const badgeText = totalReviewCount > 99 ? '99+' : String(totalReviewCount);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`nav-item-${item.id}`}
+                  onClick={() => navigate(item.route)}
+                  className={`relative w-full h-9 flex items-center gap-3 px-2.5 rounded-[10px] text-body font-medium transition-colors focus-visible:ring-2 ring-ring/40 ${
+                    item.isActive
+                      ? 'text-foreground'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-surface2/60'
+                  } ${collapsed ? 'justify-center px-0' : ''}`}
+                  title={
+                    collapsed
+                      ? showReviewBadge
+                        ? `${item.label} (${totalReviewCount} needs review)`
+                        : item.label
+                      : undefined
+                  }
+                >
+                  {item.isActive && (
+                    <motion.span
+                      layoutId="sidebar-active-pill"
+                      aria-hidden="true"
+                      transition={pillTransition}
+                      className="pointer-events-none absolute inset-0 rounded-[10px] bg-surface2 border border-[hsl(var(--gold)/0.22)] z-0"
                     >
-                      {badgeText}
-                    </span>
-                  ) : (
-                    <span
-                      data-testid="sidebar-review-badge"
-                      className="ml-auto px-1.5 py-0.5 rounded-full bg-warning/20 text-warning text-[10px] font-bold leading-none tabular-nums shrink-0"
-                    >
-                      {badgeText}
-                    </span>
-                  ))}
-              </button>
-            );
-          })}
-      </nav>
+                      <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-[hsl(var(--gold))]" />
+                    </motion.span>
+                  )}
+                  <Icon
+                    className={`relative z-10 w-4 h-4 shrink-0 ${
+                      item.isActive ? 'text-[hsl(var(--gold))]' : ''
+                    }`}
+                  />
+                  {!collapsed && <span className="relative z-10 truncate">{item.label}</span>}
+                  {showReviewBadge &&
+                    (collapsed ? (
+                      <span
+                        data-testid="sidebar-review-badge"
+                        className="absolute top-1 right-1.5 z-10 min-w-[14px] h-[14px] px-0.5 rounded-full bg-warning text-background text-[9px] font-bold flex items-center justify-center leading-none tabular-nums"
+                      >
+                        {badgeText}
+                      </span>
+                    ) : (
+                      <span
+                        data-testid="sidebar-review-badge"
+                        className="relative z-10 ml-auto px-1.5 py-0.5 rounded-full bg-warning/20 text-warning text-[10px] font-bold leading-none tabular-nums shrink-0"
+                      >
+                        {badgeText}
+                      </span>
+                    ))}
+                </button>
+              );
+            })}
+        </nav>
 
-      {/* Bottom Cluster: Search ⌘K, Settings, Theme, User & Logout */}
-      <div className="px-2.5 py-2.5 border-t border-border space-y-1">
-        {activeProject && onOpenCommandPalette && (
-          <button
-            type="button"
-            data-testid="command-palette-trigger"
-            onClick={onOpenCommandPalette}
-            className={`w-full h-9 flex items-center justify-between px-2.5 rounded-[10px] text-body text-muted-foreground hover:text-foreground hover:bg-surface2/60 transition-colors focus-visible:ring-2 ring-ring/40 ${
-              collapsed ? 'justify-center px-0' : ''
-            }`}
-            title="Search or jump to (⌘K)"
-          >
-            <span className="flex items-center gap-3 truncate">
-              <Search className="w-4 h-4 shrink-0" />
-              {!collapsed && <span className="truncate">Search</span>}
-            </span>
-            {!collapsed && (
-              <kbd className="px-1.5 py-0.5 text-label rounded bg-surface2 text-muted-foreground border border-border">
-                ⌘K
-              </kbd>
-            )}
-          </button>
-        )}
+        {/* Bottom Cluster: Search ⌘K, Settings, Theme, User & Logout */}
+        <div className="px-2.5 py-2.5 border-t border-border space-y-1">
+          {activeProject && onOpenCommandPalette && (
+            <button
+              type="button"
+              data-testid="command-palette-trigger"
+              onClick={onOpenCommandPalette}
+              className={`w-full h-9 flex items-center justify-between px-2.5 rounded-[10px] text-body text-muted-foreground hover:text-foreground hover:bg-surface2/60 transition-colors focus-visible:ring-2 ring-ring/40 ${
+                collapsed ? 'justify-center px-0' : ''
+              }`}
+              title="Search or jump to (⌘K)"
+            >
+              <span className="flex items-center gap-3 truncate">
+                <Search className="w-4 h-4 shrink-0" />
+                {!collapsed && <span className="truncate">Search</span>}
+              </span>
+              {!collapsed && (
+                <kbd className="px-1.5 py-0.5 text-label rounded bg-surface2 text-muted-foreground border border-border">
+                  ⌘K
+                </kbd>
+              )}
+            </button>
+          )}
 
-        {activeProject && (
-          <button
-            type="button"
-            data-testid="nav-item-settings"
-            onClick={() => navigate(`#/settings?month=${activeMonth}`)}
-            className={`w-full h-9 flex items-center gap-3 px-2.5 rounded-[10px] text-body font-medium transition-colors focus-visible:ring-2 ring-ring/40 ${
-              currentRoute.view === 'settings'
-                ? 'bg-surface2 text-foreground'
-                : 'text-muted-foreground hover:text-foreground hover:bg-surface2/60'
-            } ${collapsed ? 'justify-center px-0' : ''}`}
-            title={collapsed ? 'Settings' : undefined}
-          >
-            <Settings className="w-4 h-4 shrink-0" />
-            {!collapsed && <span className="truncate">Settings</span>}
-          </button>
-        )}
+          {activeProject && (
+            <button
+              type="button"
+              data-testid="nav-item-settings"
+              onClick={() => navigate(`#/settings?month=${activeMonth}`)}
+              className={`relative w-full h-9 flex items-center gap-3 px-2.5 rounded-[10px] text-body font-medium transition-colors focus-visible:ring-2 ring-ring/40 ${
+                currentRoute.view === 'settings'
+                  ? 'text-foreground'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-surface2/60'
+              } ${collapsed ? 'justify-center px-0' : ''}`}
+              title={collapsed ? 'Settings' : undefined}
+            >
+              {currentRoute.view === 'settings' && (
+                <motion.span
+                  layoutId="sidebar-active-pill"
+                  aria-hidden="true"
+                  transition={pillTransition}
+                  className="pointer-events-none absolute inset-0 rounded-[10px] bg-surface2 border border-[hsl(var(--gold)/0.22)] z-0"
+                >
+                  <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-[hsl(var(--gold))]" />
+                </motion.span>
+              )}
+              <Settings
+                className={`relative z-10 w-4 h-4 shrink-0 ${
+                  currentRoute.view === 'settings' ? 'text-[hsl(var(--gold))]' : ''
+                }`}
+              />
+              {!collapsed && <span className="relative z-10 truncate">Settings</span>}
+            </button>
+          )}
 
         <div
           className={`pt-2 mt-1 border-t border-border/60 flex items-center ${
@@ -465,6 +507,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       </div>
+      </LayoutGroup>
     </motion.aside>
   );
 };

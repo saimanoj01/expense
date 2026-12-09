@@ -1253,14 +1253,17 @@ export class GoogleSheetsAdapter implements StorageAdapter {
       }
     }
 
-    // Optionally check Drive API to discover lost spreadsheets
+    // Optionally check Drive API to discover spreadsheets (Nidhi + legacy Nebula Expense)
     try {
-      const driveRes = await this.fetchApi("https://www.googleapis.com/drive/v3/files?q=name+contains+'Nebula+Expense'+and+mimeType='application/vnd.google-apps.spreadsheet'&fields=files(id,name)");
+      const driveQuery = encodeURIComponent(
+        "(name contains 'Nidhi - ' or name contains 'Nebula Expense') and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false"
+      );
+      const driveRes = await this.fetchApi(`https://www.googleapis.com/drive/v3/files?q=${driveQuery}&fields=files(id,name)`);
       const driveFiles = driveRes.files || [];
 
       let changed = false;
       for (const file of driveFiles) {
-        const projName = file.name.replace('Nebula Expense - ', '').trim();
+        const projName = file.name.replace(/^(?:Nidhi|Nebula Expense)\s*-\s*/i, '').trim();
         if (!localProjects.find(p => p.spreadsheetId === file.id)) {
           localProjects.push({
             id: file.id,
@@ -1285,7 +1288,7 @@ export class GoogleSheetsAdapter implements StorageAdapter {
     const spreadsheet = await this.fetchApi('https://sheets.googleapis.com/v4/spreadsheets', {
       method: 'POST',
       body: JSON.stringify({
-        properties: { title: `Nebula Expense - ${name}` },
+        properties: { title: `Nidhi - ${name}` },
         sheets: [
           { properties: { title: 'Transactions' } },
           { properties: { title: 'Categories' } },

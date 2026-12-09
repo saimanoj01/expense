@@ -365,13 +365,13 @@ test.describe('Tier 17: v1 Completion — Trends, Data Store Portability, Report
       page.waitForEvent('download'),
       page.getByTestId('export-workspace-json-btn').click(),
     ]);
-    expect(jsonDownload.suggestedFilename()).toMatch(/^nebula-workspace-household-ledger-.*\.json$/);
+    expect(jsonDownload.suggestedFilename()).toMatch(/^nidhi-workspace-household-ledger-.*\.json$/);
     const jsonPath = await jsonDownload.path();
     expect(jsonPath).toBeTruthy();
     const exportedRaw = fs.readFileSync(jsonPath!, 'utf8');
     const exportedJson = JSON.parse(exportedRaw);
     expect(exportedJson.schemaVersion).toBe(1);
-    expect(exportedJson.app).toBe('nebula-expense-tracker');
+    expect(exportedJson.app).toBe('nidhi');
     expect(exportedJson.transactions.length).toBe(9);
 
     // 2. Export Full Ledger CSV
@@ -379,7 +379,7 @@ test.describe('Tier 17: v1 Completion — Trends, Data Store Portability, Report
       page.waitForEvent('download'),
       page.getByTestId('export-full-csv-btn').click(),
     ]);
-    expect(csvDownload.suggestedFilename()).toMatch(/^nebula-transactions-household-ledger-.*\.csv$/);
+    expect(csvDownload.suggestedFilename()).toMatch(/^nidhi-transactions-household-ledger-.*\.csv$/);
 
     // 3. Invalid JSON upload surfaces inline error without mutating data
     await page.getByTestId('restore-json-file-input').setInputFiles({
@@ -464,7 +464,7 @@ test.describe('Tier 17: v1 Completion — Trends, Data Store Portability, Report
     // All-Time mode (#/reports?month=all) -> scales budget by 2 active months & populates Top Outflows (RPT-01)
     await page.goto('/#/reports?month=all');
     const reportSheet = page.getByTestId('monthly-report-sheet');
-    await expect(reportSheet).toContainText('Nebula Financial Statement');
+    await expect(reportSheet).toContainText('Nidhi Financial Statement');
     await expect(reportSheet).toContainText('All Time (2 active months)');
     // Monthly budget ($2200 + $600 + $400 + $350 = $3,550) * 2 active months = $7,100
     await expect(reportSheet).toContainText('$7,100.00');

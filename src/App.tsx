@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { AnimatePresence, LayoutGroup, motion, MotionConfig, useReducedMotion } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
-import { dur, ease } from './theme/motion';
+import { dur, ease, vaultContainer, vaultItem } from './theme/motion';
+import { LotusEmblem } from './components/motion/LotusEmblem';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppProvider, useApp } from './context/AppContext';
 import { useNavigation } from './hooks/useNavigation';
@@ -516,6 +517,10 @@ function AppInner() {
       root.classList.add('light');
       root.classList.remove('dark');
     }
+    const scheme = document.querySelector('meta[name="color-scheme"]');
+    if (scheme) scheme.setAttribute('content', theme);
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor) themeColor.setAttribute('content', theme === 'light' ? '#FAFAF9' : '#0B0C0F');
     localStorage.setItem('expense_theme', theme);
   }, [theme]);
 
@@ -911,7 +916,7 @@ function AppInner() {
       (a, b) => (a.date || '').localeCompare(b.date || '') || (a.id || '').localeCompare(b.id || '')
     );
     const csvContent = buildTransactionsCsvExport(sorted, budgetHooks.categories);
-    const filename = `nebula-transactions-${slugifyWorkspaceName(activeProject.name)}-${getLocalTodayDate()}.csv`;
+    const filename = `nidhi-transactions-${slugifyWorkspaceName(activeProject.name)}-${getLocalTodayDate()}.csv`;
     triggerFileDownload(csvContent, filename, 'text/csv;charset=utf-8;');
     showToast(`Exported ${sorted.length} transactions to CSV`);
   };
@@ -966,26 +971,54 @@ function AppInner() {
         <main ref={mainRef} className="flex-1 overflow-y-auto print:overflow-visible px-4 md:px-6 print:px-0 pt-0 pb-24 md:pb-4 print:pb-0 w-full relative custom-scrollbar">
           <div className="max-w-6xl mx-auto w-full">
             {!isAuthenticated ? (
-          <div className="flex flex-col items-center justify-center h-[60vh] text-center">
-            <h2 className="text-4xl font-bold mb-4 tracking-tight">Manage Expenses with Confidence</h2>
-            <p className="text-lg text-muted-foreground mb-8 max-w-md">Secure, serverless budget tracking connected directly to your Google Workspace.</p>
-            <div className="flex flex-wrap justify-center gap-4">
-              <button
+          <motion.div
+            variants={vaultContainer}
+            initial="hidden"
+            animate="show"
+            className="relative flex flex-col items-center justify-center min-h-[68vh] py-12 px-4 text-center overflow-hidden"
+          >
+            <motion.div variants={vaultItem} className="mb-7">
+              <LotusEmblem size="lg" />
+            </motion.div>
+
+            <motion.h2
+              variants={vaultItem}
+              className="text-4xl sm:text-5xl font-bold mb-3 tracking-tight text-foreground"
+            >
+              Nidhi<span className="text-[hsl(var(--gold-bright))]">.</span>
+            </motion.h2>
+
+            <motion.p
+              variants={vaultItem}
+              className="text-base sm:text-lg text-muted-foreground mb-9 max-w-md leading-relaxed"
+            >
+              Calm personal finance, in your own Sheet. Serverless budgeting &amp; wealth clarity connected directly to your Google Workspace.
+            </motion.p>
+
+            <motion.div
+              variants={vaultItem}
+              className="flex flex-wrap items-center justify-center gap-3.5"
+            >
+              <motion.button
+                type="button"
                 onClick={login}
                 data-testid="google-login-btn"
-                className="px-8 py-4 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl font-bold shadow-sm transition-all hover:scale-105 active:scale-95"
+                whileTap={{ scale: 0.98 }}
+                className="nidhi-shimmer px-7 py-3.5 bg-primary hover:bg-primary/95 text-primary-foreground rounded-xl font-semibold border border-[hsl(var(--gold)/0.45)] shadow-[0_8px_28px_-8px_hsl(var(--gold-bright)/0.32)] transition-colors focus-visible:ring-2 ring-[hsl(var(--gold)/0.6)]"
               >
                 Sign In with Google
-              </button>
-              <button
+              </motion.button>
+              <motion.button
+                type="button"
                 onClick={loginAsMock}
                 data-testid="mock-login-btn"
-                className="px-8 py-4 bg-card/60 hover:bg-card border border-border text-foreground rounded-xl font-bold transition-all hover:scale-105 active:scale-95"
+                whileTap={{ scale: 0.98 }}
+                className="px-7 py-3.5 bg-card/70 hover:bg-surface2 border border-border hover:border-[hsl(var(--gold)/0.38)] text-foreground rounded-xl font-semibold transition-colors focus-visible:ring-2 ring-[hsl(var(--gold)/0.5)]"
               >
                 Try Demo Mode
-              </button>
-            </div>
-          </div>
+              </motion.button>
+            </motion.div>
+          </motion.div>
         ) : activeProject ? (
           <MainRouter
             activeProject={activeProject}

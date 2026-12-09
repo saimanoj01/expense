@@ -223,7 +223,7 @@ export function ReportsView({
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-border pb-5">
           <div>
             <h2 className="text-title font-semibold tracking-tight text-foreground">
-              Nebula Financial Statement
+              Nidhi Financial Statement
             </h2>
             <p className="text-body text-muted-foreground mt-1">
               Workspace: <strong className="text-foreground font-medium">{project?.name || 'Personal Finances'}</strong> · Period:{' '}
