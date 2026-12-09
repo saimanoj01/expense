@@ -17,6 +17,11 @@ Options:
   --scope <mode>     Data scope: "month", "quarter", "ytd", "all" (default: "quarter")
   --redact           Redact merchant/description names for privacy
   --json             Output as JSON instead of Markdown
+
+Safety:
+  - 100% Python 3 standard library; read-only (writes only to stdout).
+  - Zero subprocess calls, zero network calls, zero `eval`/`exec`, and zero credential reads.
+  - Escapes `|`, backticks, and newlines in Markdown table cells to prevent table breakage or prompt injection.
 """
 
 import argparse
@@ -775,6 +780,11 @@ def format_markdown(summaries, categories, budgets, notes, locks, options):
         L.append("")
 
     # Top Transactions
+    def _md_cell(val, max_len=120):
+        cleaned = re.sub(r"[\r\n\t]+", " ", str(val or "")).strip()
+        cleaned = cleaned.replace("|", "\\|").replace("`", "'")
+        return f"{cleaned[:max_len - 3]}..." if len(cleaned) > max_len else cleaned
+
     if focus and focus["topTransactions"]:
         L.append("## Top 5 Expenses")
         L.append("")
@@ -782,7 +792,7 @@ def format_markdown(summaries, categories, budgets, notes, locks, options):
         L.append("|---|-------------|--------|----------|------|")
         for i, t in enumerate(focus["topTransactions"], 1):
             L.append(
-                f'| {i} | {t["description"]} | {fmt(t["amount"])} | {t["category"]} | {t["date"]} |'
+                f'| {i} | {_md_cell(t["description"])} | {fmt(t["amount"])} | {_md_cell(t["category"], 60)} | {t["date"]} |'
             )
         L.append("")
 
@@ -793,7 +803,7 @@ def format_markdown(summaries, categories, budgets, notes, locks, options):
         L.append("|------|-------------|--------|----------|")
         for nr in focus["needsReviewTransactions"]:
             L.append(
-                f'| {nr["date"]} | {nr["description"]} | {fmt(nr["amount"])} | `{nr["category"]}` |'
+                f'| {nr["date"]} | {_md_cell(nr["description"])} | {fmt(nr["amount"])} | `{_md_cell(nr["category"], 60)}` |'
             )
         L.append("")
 

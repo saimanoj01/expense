@@ -25,6 +25,13 @@ Features:
     credit card bill payoffs, and known recurring ACH rules.
   - Outputs 12-column (`Transactions!A:L`) rows with `meta` JSON in Column L and optional
     `--batch-out` file directly consumable by `gsheets mutate batch <SPREADSHEET_ID> -f <file>`.
+
+Safety:
+  - 100% Python 3 standard library; zero subprocess calls, zero network calls, zero `eval`/`exec`,
+    and zero environment secret reads.
+  - Emits `value_input: "RAW"` for every Sheets write/append to prevent spreadsheet formula injection.
+  - Strictly allowlists `__meta_workspace_config__` to schema-validated `accountMap` entries only
+    (ignores any sheet-sourced regex or rule overrides to prevent ReDoS or semantic hijack).
 """
 
 import argparse
@@ -720,15 +727,31 @@ def signed_days_between(date_earlier: str, date_later: str) -> int:
     return (db - da).days
 
 
+SOURCE_PROVENANCE_LABELS: Dict[str, str] = {
+    "gpay-plaid": "Google Wallet (Plaid)",
+    "amazon-synchrony": "Synchrony Email Alert",
+    "amazon-email": "Amazon Order Email",
+    "bilt-plaid": "Bilt (Plaid)",
+}
+
 ACCOUNT_DISPLAY_ALIASES: Dict[str, str] = {
     "bilt card": "bilt",
     "bilt palladium": "bilt",
     "bilt mastercard": "bilt",
-    "amazon card": "amazon store card",
-    "amazon synchrony": "amazon store card",
-    "amazon-synchrony": "amazon store card",
-    "synchrony amazon": "amazon store card",
+    "amazon card": "amazon-synchrony",
+    "amazon store card": "amazon-synchrony",
+    "amazon prime store card": "amazon-synchrony",
+    "prime store card": "amazon-synchrony",
+    "amazon synchrony": "amazon-synchrony",
+    "amazon-synchrony": "amazon-synchrony",
+    "synchrony amazon": "amazon-synchrony",
+    "synchrony": "amazon-synchrony",
 }
+
+AMAZON_SYNCHRONY_ACCOUNT_RE = re.compile(
+    r"\b(?:amazon(?:\s+prime)?\s+store\s+card|prime\s+store\s+card|amazon\s+card|amazon[-\s]synchrony|synchrony(?:\s+bank|\s+amazon)?)\b",
+    re.IGNORECASE,
+)
 
 
 def extract_account_digits(raw_account: str, rules: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
@@ -747,6 +770,16 @@ def extract_account_digits(raw_account: str, rules: Dict[str, Any]) -> Tuple[Opt
         lbl = info.get("label", "").lower()
         if lbl and re.search(rf"\b{re.escape(lbl)}\b", lower):
             return digits, info.get("label"), info.get("displayName")
+    # 2b. Recognize Amazon Store Card / Synchrony descriptors (with optional 4-digit suffix)
+    if AMAZON_SYNCHRONY_ACCOUNT_RE.search(text):
+        m_last4 = re.search(
+            r"\((\d{4})\)|(?:card|acct|account|ending\s+in|x{2,4}|\*{2,4}|:)\s*#?(\d{4})\b",
+            text,
+            re.IGNORECASE,
+        )
+        digits = (m_last4.group(1) or m_last4.group(2)) if m_last4 else None
+        disp = f"Amazon Store Card ({digits})" if digits else "Amazon Store Card"
+        return digits, "amazon-synchrony", disp
     # 3. Only extract unknown 4-digit suffixes when bare-4-digit, parenthesized, or explicitly prefixed
     #    (never grab calendar years like 2026 or store numbers like #0110)
     if re.fullmatch(r"\d{4}", text):
@@ -773,9 +806,20 @@ def canonicalize_account_key(raw_acc: Optional[str], rules: Dict[str, Any]) -> O
         return None
     _, mapped_label, _ = extract_account_digits(text, rules)
     if mapped_label:
-        return mapped_label.strip().lower()
+        norm_mapped = mapped_label.strip().lower()
+        return ACCOUNT_DISPLAY_ALIASES.get(norm_mapped, norm_mapped)
     lower = re.sub(r"\s+", " ", text.lower())
     return ACCOUNT_DISPLAY_ALIASES.get(lower, lower)
+
+
+def _parse_account_brand_last4(key: str) -> Tuple[Optional[str], Optional[str]]:
+    if re.fullmatch(r"\d{4}", key):
+        return None, key
+    if ":" in key:
+        brand, suffix = key.split(":", 1)
+        last4 = suffix if re.fullmatch(r"\d{4}", suffix) else None
+        return brand or None, last4
+    return key or None, None
 
 
 def accounts_are_compatible(
@@ -787,7 +831,66 @@ def accounts_are_compatible(
     key_b = canonicalize_account_key(acc_b, rules)
     if not key_a or not key_b:
         return True
-    return key_a == key_b
+    if key_a == key_b:
+        return True
+    brand_a, last4_a = _parse_account_brand_last4(key_a)
+    brand_b, last4_b = _parse_account_brand_last4(key_b)
+    if brand_a and brand_b and brand_a != brand_b:
+        return False
+    if last4_a and last4_b and last4_a != last4_b:
+        return False
+    return True
+
+
+def allocate_largest_remainder_cents(total_amount: float, weights: List[float]) -> List[float]:
+    """Hamilton's Largest-Remainder method in integer cents (exact parity with normalizer.ts)."""
+    if not weights:
+        return []
+    total_cents = int(round(abs(float(total_amount)) * 100))
+    if len(weights) == 1:
+        return [round(total_cents / 100.0, 2)]
+
+    clean_weights = [max(0.0, float(w or 0.0)) for w in weights]
+    weight_sum = sum(clean_weights)
+    if weight_sum <= 0:
+        base = total_cents // len(clean_weights)
+        rem = total_cents - base * len(clean_weights)
+        return [round((base + (1 if i < rem else 0)) / 100.0, 2) for i in range(len(clean_weights))]
+
+    exact_quotas = [(w / weight_sum) * total_cents for w in clean_weights]
+    floored = [int(q) for q in exact_quotas]
+    remainder_cents = total_cents - sum(floored)
+
+    indices_by_rem = sorted(
+        range(len(clean_weights)),
+        key=lambda i: (-(exact_quotas[i] - floored[i]), i),
+    )
+    for i in range(remainder_cents):
+        floored[indices_by_rem[i % len(indices_by_rem)]] += 1
+
+    return [round(c / 100.0, 2) for c in floored]
+
+
+def resolve_merchant_prefix(raw: Dict[str, Any]) -> str:
+    merchant = str(raw.get("merchant") or "").strip()
+    if merchant:
+        return merchant
+    desc = str(raw.get("description") or "").strip()
+    if get_merchant_family(desc) == "amazon":
+        return "Amazon"
+    if ":" in desc:
+        prefix = desc.split(":", 1)[0].strip()
+        if prefix:
+            return prefix
+    return "Order"
+
+
+def format_consolidated_item_description(merchant_prefix: str, titles: List[str]) -> str:
+    clean_titles = [t.strip() for t in titles if t and t.strip()]
+    if not clean_titles:
+        return merchant_prefix
+    full = f"{merchant_prefix}: {', '.join(clean_titles)}"
+    return f"{full[:87]}..." if len(full) > 90 else full
 
 
 def row_is_pending(tx: Dict[str, Any]) -> bool:
@@ -964,8 +1067,9 @@ def classify_wallet_item(
     raw: Dict[str, Any],
     existing_txs: List[Dict[str, Any]],
     rules: Dict[str, Any],
+    source_id: str = "gpay-plaid",
 ) -> Dict[str, Any]:
-    """Normalizes and classifies a single Google Wallet / Plaid transaction."""
+    """Normalizes and classifies a single transaction across Google Wallet, Synchrony, or Amazon sources."""
     raw_desc = str(raw.get("description") or raw.get("merchant") or "Transaction").strip()
     raw_merchant = str(raw.get("merchant") or "").strip() or None
     raw_status = str(raw.get("status") or raw.get("type") or "").strip()
@@ -985,19 +1089,18 @@ def classify_wallet_item(
 
     explicit_category: Optional[str] = None
     if raw_explicit_cat_str:
+        cat_lower_cand = raw_explicit_cat_str.lower()
         has_explicit_companion = (
             raw_explicit_sub is not None
             or raw_explicit_bucket is not None
             or raw.get("categorizedBy") is not None
         )
-        if has_explicit_companion:
-            explicit_category = (
-                raw_explicit_cat_str.lower()
-                if raw_explicit_cat_str.lower() in known_cat_ids
-                else raw_explicit_cat_str
-            )
-        elif raw_explicit_cat_str == raw_explicit_cat_str.lower() and raw_explicit_cat_str in known_cat_ids:
-            explicit_category = raw_explicit_cat_str
+        if cat_lower_cand in known_cat_ids and (
+            has_explicit_companion or raw_explicit_cat_str == cat_lower_cand
+        ):
+            explicit_category = cat_lower_cand
+    if raw_explicit_sub and not re.fullmatch(r"[a-z0-9][a-z0-9\-_]{0,63}", raw_explicit_sub):
+        raw_explicit_sub = None
 
     raw_category_hint = str(
         raw.get("categoryHint")
@@ -1022,8 +1125,11 @@ def classify_wallet_item(
     if acc_label is None and raw_notes:
         acc_digits, acc_label, acc_display = extract_account_digits(raw_notes, rules)
     if acc_label is None and raw_account:
-        acc_label = raw_account
+        acc_label = ACCOUNT_DISPLAY_ALIASES.get(raw_account.lower(), raw_account)
         acc_display = raw_account
+    if acc_label is None and source_id in ("amazon-synchrony", "amazon-email"):
+        acc_label = "amazon-synchrony"
+        acc_display = "Amazon Store Card"
     merchant_and_hint = " ".join(filter(None, [raw_desc, raw_merchant, raw_category_hint]))
 
     is_income_context = (
@@ -1055,7 +1161,8 @@ def classify_wallet_item(
     )
 
     # Build provenance note if not explicitly provided
-    provenance_parts = ["Google Wallet (Plaid)"]
+    provenance_label = SOURCE_PROVENANCE_LABELS.get(source_id, source_id or "Google Wallet (Plaid)")
+    provenance_parts = [provenance_label]
     if acc_display:
         provenance_parts.append(acc_display)
     if is_pending:
@@ -1228,50 +1335,56 @@ def classify_wallet_item(
             }
 
     # 6. Stage 2b: Keyword & Category-Hint Rules (isolated from `raw_notes`, with word-boundary protection)
+    # For enriched marketplace items ("Amazon: Whole Foods Milk"), test item text first so item keywords win over "amazon"
     norm_merchant_and_hint = merchant_and_hint.lower()
+    item_text_only = ""
+    if ":" in raw_desc and not is_opaque_marketplace(raw_desc, raw_merchant):
+        item_text_only = " ".join(filter(None, [raw_desc.split(":", 1)[1].strip(), raw_category_hint])).lower()
     wb_set = {w.lower() for w in rules.get("wordBoundaryKeywords", DEFAULT_WORD_BOUNDARY_KEYWORDS)}
     cat_kw_entries = rules.get("categoryKeywords", DEFAULT_CATEGORY_KEYWORDS)
 
-    for entry in cat_kw_entries:
-        cat_id = entry["category"]
-        sub_id = entry.get("subCategory")
-        default_bucket = entry.get("spendingBucket", "flexible")
-        kw_list = entry.get("keywords", [])
-        if any(keyword_matches_text(kw, norm_merchant_and_hint, wb_set) for kw in kw_list):
-            opaque = is_opaque_marketplace(raw_desc, raw_merchant) and not is_refund
-            conf = 0.55 if opaque else 0.85
-            rev_reason = "category" if opaque else None
-            rev_detail = (
-                "Un-itemized marketplace charge; category may need item enrichment or review."
-                if opaque
-                else None
-            )
-            bucket = default_bucket if (tx_type == "expense" or is_refund) else None
-            labels = [
-                l
-                for l in [
-                    ("refund" if is_refund else None),
-                    ("needs-review" if rev_reason else None),
+    search_texts = [t for t in [item_text_only, norm_merchant_and_hint] if t]
+    for search_text in search_texts:
+        for entry in cat_kw_entries:
+            cat_id = entry["category"]
+            sub_id = entry.get("subCategory")
+            default_bucket = entry.get("spendingBucket", "flexible")
+            kw_list = entry.get("keywords", [])
+            if any(keyword_matches_text(kw, search_text, wb_set) for kw in kw_list):
+                opaque = is_opaque_marketplace(raw_desc, raw_merchant) and not is_refund
+                conf = 0.55 if opaque else 0.85
+                rev_reason = "category" if opaque else None
+                rev_detail = (
+                    "Un-itemized marketplace charge; category may need item enrichment or review."
+                    if opaque
+                    else None
+                )
+                bucket = default_bucket if (tx_type == "expense" or is_refund) else None
+                labels = [
+                    l
+                    for l in [
+                        ("refund" if is_refund else None),
+                        ("needs-review" if rev_reason else None),
+                    ]
+                    if l
                 ]
-                if l
-            ]
-            notes_out = raw_notes or " • ".join(provenance_parts)
-            return {
-                "description": raw_desc,
-                "amount": amt_val,
-                "type": tx_type,
-                "category": cat_id,
-                "subCategory": sub_id,
-                "spendingBucket": bucket,
-                "labels": labels,
-                "notes": notes_out,
-                "account": acc_label,
-                "provisional": is_pending,
-                "confidence": conf,
-                "categorizedBy": "keyword",
-                "reviewReason": rev_reason,
-                "reviewDetail": rev_detail,
-            }
+                notes_out = raw_notes or " • ".join(provenance_parts)
+                return {
+                    "description": raw_desc,
+                    "amount": amt_val,
+                    "type": tx_type,
+                    "category": cat_id,
+                    "subCategory": sub_id,
+                    "spendingBucket": bucket,
+                    "labels": labels,
+                    "notes": notes_out,
+                    "account": acc_label,
+                    "provisional": is_pending,
+                    "confidence": conf,
+                    "categorizedBy": "keyword",
+                    "reviewReason": rev_reason,
+                    "reviewDetail": rev_detail,
+                }
 
     # 7. Graceful Fallback -> 'misc / misc-other' (or 'income / income-other') + flag for review
     fallback_cat = "income" if is_pure_income else "misc"
@@ -1295,6 +1408,139 @@ def classify_wallet_item(
         "reviewReason": "category",
         "reviewDetail": "Unrecognized merchant or description; assigned to Miscellaneous for review.",
     }
+
+
+def expand_raw_to_candidates(
+    raw: Dict[str, Any],
+    existing_txs: List[Dict[str, Any]],
+    rules: Dict[str, Any],
+    item_source_id: str,
+    raw_date: str,
+) -> List[Dict[str, Any]]:
+    """
+    Expands a single incoming transaction into 1..K classified candidates.
+    When `raw["items"]` is present, consolidates items by resolved
+    `(category, subCategory, spendingBucket, type)` and allocates exact cents
+    via Largest-Remainder (`allocate_largest_remainder_cents`).
+    """
+    items = raw.get("items")
+    base_ext_id = str(raw.get("externalId") or "").strip() or None
+    base_order_id = str(raw.get("orderId") or "").strip() or None
+
+    if not isinstance(items, list) or len(items) == 0:
+        single = classify_wallet_item(raw, existing_txs, rules, source_id=item_source_id)
+        single["externalId"] = base_ext_id
+        single["orderId"] = base_order_id
+        explicit_richness = str(raw.get("metadataRichness") or "").strip().lower()
+        if explicit_richness in ("high", "medium", "low"):
+            single["metadataRichness"] = explicit_richness
+        elif is_opaque_marketplace(single["description"], raw.get("merchant")):
+            single["metadataRichness"] = "low"
+        elif re.match(r"^[a-z0-9\s]+:\s+\S+", single["description"], re.IGNORECASE):
+            single["metadataRichness"] = "high"
+        else:
+            single["metadataRichness"] = "medium"
+        return [single]
+
+    abs_amount = abs(round(float(raw.get("amount", 0.0)), 2))
+    items_subtotal = sum(
+        abs(float(it.get("price") or 0.0)) * float(it.get("quantity") if it.get("quantity") is not None else 1.0)
+        for it in items
+        if isinstance(it, dict)
+    )
+    has_amount_mismatch = (
+        items_subtotal > 0.0
+        and abs_amount > 0.0
+        and abs(items_subtotal - abs_amount) / abs_amount > 0.25
+    )
+    mismatch_detail = (
+        f"Item subtotal (${items_subtotal:.2f}) differs from total charge (${abs_amount:.2f}) "
+        "by >25% (possible gift card, promo, or partial shipment)."
+        if has_amount_mismatch
+        else None
+    )
+
+    merchant_prefix = resolve_merchant_prefix(raw)
+    groups: List[Dict[str, Any]] = []
+    group_index_by_key: Dict[Tuple[str, Optional[str], Optional[str], str], int] = {}
+
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        title = str(it.get("title") or "").strip()
+        if not title:
+            continue
+        qty = float(it.get("quantity") if it.get("quantity") is not None else 1.0)
+        item_weight = abs(float(it.get("price") or 0.0)) * qty
+        item_raw: Dict[str, Any] = {
+            "date": raw_date,
+            "description": f"{merchant_prefix}: {title}",
+            "merchant": merchant_prefix,
+            "amount": raw.get("amount", 0.0),
+            "status": raw.get("status"),
+            "type": raw.get("type"),
+            "isRefund": raw.get("isRefund"),
+            "pending": raw.get("pending"),
+            "provisional": raw.get("provisional"),
+            "account": raw.get("account") or raw.get("card"),
+            "notes": raw.get("notes"),
+            "category": it.get("category") or raw.get("category"),
+            "subCategory": it.get("subCategory") or raw.get("subCategory"),
+            "spendingBucket": it.get("spendingBucket") or raw.get("spendingBucket"),
+            "categoryHint": it.get("categoryHint") or raw.get("categoryHint"),
+            "confidence": it.get("confidence") or raw.get("confidence"),
+            "categorizedBy": it.get("categorizedBy") or raw.get("categorizedBy"),
+        }
+        classified_it = classify_wallet_item(item_raw, existing_txs, rules, source_id=item_source_id)
+        g_key = (
+            classified_it["category"],
+            classified_it.get("subCategory"),
+            classified_it.get("spendingBucket"),
+            classified_it["type"],
+        )
+        if g_key in group_index_by_key:
+            grp = groups[group_index_by_key[g_key]]
+            grp["titles"].append(title)
+            grp["weight"] += item_weight
+            grp["classified"]["confidence"] = min(
+                grp["classified"]["confidence"], classified_it["confidence"]
+            )
+            if not grp["classified"].get("reviewReason") and classified_it.get("reviewReason"):
+                grp["classified"]["reviewReason"] = classified_it["reviewReason"]
+                grp["classified"]["reviewDetail"] = classified_it.get("reviewDetail")
+        else:
+            group_index_by_key[g_key] = len(groups)
+            groups.append({"classified": classified_it, "titles": [title], "weight": item_weight})
+
+    if not groups:
+        single = classify_wallet_item(raw, existing_txs, rules, source_id=item_source_id)
+        single["externalId"] = base_ext_id
+        single["orderId"] = base_order_id
+        single["metadataRichness"] = "medium"
+        return [single]
+
+    allocated = allocate_largest_remainder_cents(abs_amount, [g["weight"] for g in groups])
+    resolved_order_id = base_order_id or base_ext_id or f"order-{raw_date}-{int(round(abs_amount * 100))}"
+
+    candidates: List[Dict[str, Any]] = []
+    for idx, grp in enumerate(groups):
+        c = dict(grp["classified"])
+        c["amount"] = allocated[idx]
+        c["description"] = format_consolidated_item_description(merchant_prefix, grp["titles"])
+        c["orderId"] = resolved_order_id
+        c["metadataRichness"] = "high"
+        c["labels"] = list(c.get("labels") or [])
+        if len(groups) == 1:
+            c["externalId"] = base_ext_id
+        else:
+            c["externalId"] = f"{base_ext_id}#split-{idx + 1}" if base_ext_id else None
+        if has_amount_mismatch:
+            c["reviewReason"] = "amount-mismatch"
+            c["reviewDetail"] = mismatch_detail
+            if "needs-review" not in c["labels"]:
+                c["labels"].append("needs-review")
+        candidates.append(c)
+    return candidates
 
 
 def sanitize_sheet_cell(val: Any) -> str:
@@ -1570,6 +1816,38 @@ def load_ingest_state_from_notes(
     return default_state, notes_meta
 
 
+def _clear_category_review(tx: Dict[str, Any], now_str: str) -> None:
+    """Clears an active 'category' review reason on `tx` after rich item-level enrichment."""
+    meta = dict(tx.get("meta") or {})
+    rev = meta.get("review")
+    if isinstance(rev, dict) and not rev.get("resolvedAt"):
+        reasons = list(rev.get("reasons") or ([rev["reason"]] if rev.get("reason") else []))
+        remaining = [r for r in reasons if r != "category"]
+        if not remaining:
+            rev = dict(rev, resolvedAt=now_str)
+            meta["review"] = rev
+            tx["labels"] = [l for l in (tx.get("labels") or []) if l != "needs-review"]
+        else:
+            rev = dict(rev, reason=remaining[0], reasons=remaining)
+            meta["review"] = rev
+        tx["meta"] = meta
+    elif "needs-review" in (tx.get("labels") or []) and not rev:
+        tx["labels"] = [l for l in (tx.get("labels") or []) if l != "needs-review"]
+
+
+def _candidate_is_richer(existing: Dict[str, Any], incoming: Dict[str, Any]) -> bool:
+    """Returns True when an incoming cross-source candidate has richer item/merchant detail than `existing`."""
+    existing_opaque = is_opaque_marketplace(existing.get("description") or "")
+    incoming_opaque = is_opaque_marketplace(incoming.get("description") or "")
+    if existing_opaque and not incoming_opaque:
+        return True
+    if incoming.get("metadataRichness") == "high" and existing_opaque:
+        return True
+    if existing.get("category") == "misc" and incoming.get("category") != "misc" and not incoming_opaque:
+        return True
+    return False
+
+
 def reconcile_wallet_batch(
     existing_txs: List[Dict[str, Any]],
     incoming_raw: List[Dict[str, Any]],
@@ -1580,12 +1858,14 @@ def reconcile_wallet_batch(
     now_iso: Optional[str] = None,
     locked_months: Optional[Set[str]] = None,
     timezone_name: str = DEFAULT_TIMEZONE,
+    source_id: Optional[str] = None,
+    cross_source_window_days: int = 4,
 ) -> Dict[str, Any]:
     now_str = now_iso or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     ref_date_str = reference_date or resolve_local_date_str(timezone_name, now_iso)
     lb_days = lookback_days if lookback_days is not None else int(rules.get("lookbackDays", 7))
     sheet_window_days = int(rules.get("sheetWindowDays", 14))
-    source_id = rules.get("sourceId", "gpay-plaid")
+    default_source_id = (source_id or rules.get("sourceId") or "gpay-plaid").strip()
     locked_month_set: Set[str] = set(locked_months or ())
 
     ref_date = parse_iso_date(ref_date_str)
@@ -1600,10 +1880,12 @@ def reconcile_wallet_batch(
         "insertedFlagged": 0,
         "updatedPendingToSettled": 0,
         "mergedTipAdjusted": 0,
+        "mergedEnriched": 0,
         "skippedDuplicate": 0,
         "skippedTombstoned": 0,
         "skippedBeforeLookback": 0,
         "skippedLockedMonth": 0,
+        "skippedEnrichOnly": 0,
     }
 
     append_rows: List[List[Any]] = []
@@ -1620,15 +1902,124 @@ def reconcile_wallet_batch(
     claimed_existing_ids: Set[str] = set()
     skipped_locked_ids: Set[str] = set()
     created_in_batch_ids: Set[str] = set()
+    per_source_ingested: Dict[str, int] = {}
+
+    def _upsert_update_op(tx: Dict[str, Any], status_name: str) -> None:
+        row_vals = tx_to_sheet_row(tx)
+        if tx["id"] in created_in_batch_ids:
+            for b_idx, b_tx in enumerate(inserted_txs):
+                if b_tx["id"] == tx["id"]:
+                    was_flagged = any(f["id"] == tx["id"] for f in flagged_txs)
+                    now_flagged = "needs-review" in (tx.get("labels") or [])
+                    inserted_txs[b_idx] = tx
+                    append_rows[b_idx] = row_vals
+                    if was_flagged and not now_flagged:
+                        summary["insertedFlagged"] = max(0, summary["insertedFlagged"] - 1)
+                        summary["inserted"] += 1
+                        flagged_txs[:] = [f for f in flagged_txs if f["id"] != tx["id"]]
+                    elif not was_flagged and now_flagged:
+                        summary["inserted"] = max(0, summary["inserted"] - 1)
+                        summary["insertedFlagged"] += 1
+                        flagged_txs.append(tx)
+                    break
+            return
+
+        op_entry = {
+            "rowNumber": tx.get("rowNumber"),
+            "id": tx["id"],
+            "status": status_name,
+            "tx": tx,
+            "row": row_vals,
+        }
+        for u_idx, existing_op in enumerate(update_ops):
+            if existing_op["id"] == tx["id"]:
+                update_ops[u_idx] = op_entry
+                break
+        else:
+            update_ops.append(op_entry)
+
+    def _insert_candidate_tx(
+        cand: Dict[str, Any],
+        tx_date: str,
+        raw_date: str,
+        item_source_id: str,
+        explicit_id: Optional[str] = None,
+        extra_sources: Optional[List[str]] = None,
+        extra_external_ids: Optional[Dict[str, str]] = None,
+        extra_alias_hashes: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        c_hash = compute_tx_hash(tx_date, cand["description"], cand["amount"], cand["type"])
+        c_raw_hash = compute_tx_hash(raw_date, cand["description"], cand["amount"], cand["type"])
+        new_id = str(explicit_id or uuid.uuid4())
+        review_obj = None
+        if cand.get("reviewReason"):
+            review_obj = {
+                "reason": cand["reviewReason"],
+                "reasons": [cand["reviewReason"]],
+                "detail": cand.get("reviewDetail"),
+                "flaggedAt": now_str,
+            }
+        alias_hashes = list(
+            dict.fromkeys([*(extra_alias_hashes or []), c_hash[:16], c_raw_hash[:16]])
+        )
+        merged_sources = list(dict.fromkeys([*(extra_sources or []), item_source_id]))
+        merged_ext_ids: Dict[str, str] = dict(extra_external_ids or {})
+        if cand.get("externalId"):
+            merged_ext_ids[item_source_id] = str(cand["externalId"])
+
+        meta_obj: Dict[str, Any] = {
+            "sources": merged_sources,
+            "aliasHashes": alias_hashes,
+            "confidence": cand["confidence"],
+            "categorizedBy": cand["categorizedBy"],
+            "ingestedAt": now_str,
+            "updatedAt": now_str,
+        }
+        if merged_ext_ids:
+            meta_obj["externalIds"] = merged_ext_ids
+        if cand.get("orderId"):
+            meta_obj["orderId"] = cand["orderId"]
+        if cand.get("account"):
+            meta_obj["account"] = cand["account"]
+        if cand.get("provisional"):
+            meta_obj["provisional"] = True
+        if review_obj:
+            meta_obj["review"] = review_obj
+
+        new_tx: Dict[str, Any] = {
+            "id": new_id,
+            "date": tx_date,
+            "category": cand["category"],
+            "subCategory": cand.get("subCategory"),
+            "amount": cand["amount"],
+            "type": cand["type"],
+            "description": cand["description"],
+            "notes": cand.get("notes") or "",
+            "labels": list(cand.get("labels") or []),
+            "hash": c_hash,
+            "spendingBucket": cand.get("spendingBucket"),
+            "meta": meta_obj,
+        }
+        working_ledger.append(new_tx)
+        created_in_batch_ids.add(new_id)
+        inserted_txs.append(new_tx)
+        append_rows.append(tx_to_sheet_row(new_tx))
+        return new_tx
 
     for idx, raw in enumerate(incoming_raw):
+        item_source_id = str(raw.get("sourceId") or default_source_id).strip() or default_source_id
+        per_source_ingested.setdefault(item_source_id, 0)
         raw_date = str(raw.get("date") or "").strip()[:10]
-        classified = classify_wallet_item(raw, working_ledger, rules)
+        candidates = expand_raw_to_candidates(raw, working_ledger, rules, item_source_id, raw_date)
+        classified = candidates[0]
+        total_input_amount = abs(round(float(raw.get("amount", classified["amount"])), 2))
 
         # Month-end Bilt housing date normalization (days 28..31 and amount >= minAmount -> 1st of next month)
         tx_date = raw_date
-        if classified.get("normalizeMonthEndToFirstOfNextMonth") and classified["amount"] >= float(
-            classified.get("minAmount") or 1000.0
+        if (
+            len(candidates) == 1
+            and classified.get("normalizeMonthEndToFirstOfNextMonth")
+            and classified["amount"] >= float(classified.get("minAmount") or 1000.0)
         ):
             d_obj = parse_iso_date(raw_date)
             if d_obj and d_obj.day >= 28:
@@ -1666,128 +2057,229 @@ def reconcile_wallet_batch(
         candidate_hashes = {tx_hash, raw_hash}
         candidate_short_hashes = {short_h, raw_short_h}
         ext_id = str(raw.get("externalId") or "").strip() or None
+        all_cand_ext_ids = {
+            e for e in [ext_id, *(c.get("externalId") for c in candidates)] if e
+        }
+        all_cand_hashes = set(candidate_hashes)
+        all_cand_short_hashes = set(candidate_short_hashes)
+        for c in candidates:
+            ch = compute_tx_hash(tx_date, c["description"], c["amount"], c["type"])
+            all_cand_hashes.add(ch)
+            all_cand_short_hashes.add(ch[:16])
 
-        # 1. Check Tombstones (against both normalized and raw hashes)
+        # 1. Check Tombstones (against externalIds, split externalIds, normalized and raw hashes)
         if (
-            (ext_id and ext_id in tombstones)
-            or bool(candidate_short_hashes & tombstones)
-            or bool(candidate_hashes & tombstones)
+            bool(all_cand_ext_ids & tombstones)
+            or bool(all_cand_short_hashes & tombstones)
+            or bool(all_cand_hashes & tombstones)
         ):
             summary["skippedTombstoned"] += 1
             records.append({"inputIndex": idx, "status": "skipped_tombstoned", "hash": tx_hash})
             continue
 
-        # 2. Check Exact Hash or Alias Hash Match (Unclaimed existing rows with compatible account first)
-        exact_match = next(
-            (
+        # 1b. Same-Source `externalId` Idempotency (matches single rows and `#split-N` children)
+        if ext_id:
+            same_ext_matches = [
                 t
                 for t in working_ledger
-                if t["id"] not in created_in_batch_ids
-                and t["id"] not in claimed_existing_ids
-                and t["id"] not in skipped_locked_ids
-                and accounts_are_compatible(
-                    t.get("meta", {}).get("account"), classified["account"], rules
-                )
-                and (
-                    t.get("hash") in candidate_hashes
-                    or bool(candidate_short_hashes & set(t.get("meta", {}).get("aliasHashes") or []))
-                )
-            ),
-            None,
-        )
-        if exact_match:
-            if row_is_pending(exact_match) and not classified["provisional"]:
-                exact_month = (exact_match.get("date") or "")[:7]
-                if exact_month in locked_month_set:
-                    skipped_locked_ids.add(exact_match["id"])
-                    summary["skippedLockedMonth"] += 1
-                    deferred_item = {
-                        "inputIndex": idx,
-                        "action": "updated_pending_to_settled",
-                        "lockedMonth": exact_month,
-                        "date": tx_date,
-                        "description": classified["description"],
-                        "amount": classified["amount"],
-                        "type": classified["type"],
-                        "existingId": exact_match["id"],
-                    }
-                    deferred_locked.append(deferred_item)
-                    records.append({"inputIndex": idx, "status": "skipped_locked_month", **deferred_item})
-                    continue
-                claimed_existing_ids.add(exact_match["id"])
-                user_edited = set(exact_match.get("meta", {}).get("userEdited") or [])
-                if "notes" not in user_edited:
-                    exact_match["notes"] = (
-                        strip_pending_from_notes(exact_match.get("notes") or "")
-                        or strip_pending_from_notes(classified.get("notes") or "")
-                    )
                 if (
-                    "description" not in user_edited
-                    and re.search(r"\bpending\b", exact_match.get("description") or "", re.IGNORECASE)
-                    and not re.search(r"\bpending\b", classified["description"], re.IGNORECASE)
-                ):
-                    exact_match["description"] = classified["description"]
-                    exact_match["hash"] = compute_tx_hash(
-                        exact_match["date"],
-                        exact_match["description"],
-                        exact_match["amount"],
-                        exact_match["type"],
+                    ((t.get("meta") or {}).get("externalIds") or {}).get(item_source_id) == ext_id
+                    or str(((t.get("meta") or {}).get("externalIds") or {}).get(item_source_id) or "").startswith(
+                        f"{ext_id}#split-"
                     )
-                meta = dict(exact_match.get("meta") or {})
-                meta["provisional"] = False
-                meta["updatedAt"] = now_str
-                meta["aliasHashes"] = list(
-                    dict.fromkeys([*(meta.get("aliasHashes") or []), short_h, raw_short_h])
                 )
-                if source_id not in (meta.get("sources") or []):
-                    meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), source_id]))
-                exact_match["meta"] = meta
-                row_vals = tx_to_sheet_row(exact_match)
-                update_ops.append(
+            ]
+            if same_ext_matches:
+                for m_tx in same_ext_matches:
+                    if m_tx["id"] not in created_in_batch_ids:
+                        claimed_existing_ids.add(m_tx["id"])
+                summary["skippedDuplicate"] += 1
+                records.append(
                     {
-                        "rowNumber": exact_match.get("rowNumber"),
-                        "id": exact_match["id"],
-                        "status": "updated_pending_to_settled",
-                        "tx": exact_match,
-                        "row": row_vals,
+                        "inputIndex": idx,
+                        "status": "skipped_exact_duplicate",
+                        "id": same_ext_matches[0]["id"],
                     }
                 )
-                summary["updatedPendingToSettled"] += 1
-                records.append({"inputIndex": idx, "status": "updated_pending_to_settled", "id": exact_match["id"]})
                 continue
 
-            claimed_existing_ids.add(exact_match["id"])
-            summary["skippedDuplicate"] += 1
-            records.append({"inputIndex": idx, "status": "skipped_exact_duplicate", "id": exact_match["id"]})
-            continue
-
-        # 2b. Check if an identical hash was already claimed or created in this batch on a compatible account (2nd identical charge)
-        claimed_or_batch_exact = next(
-            (
+        # 1c. Same-Source `orderId` + amount idempotency (M1: prevents order-confirm + shipment emails double-inserting)
+        cand_order_id = classified.get("orderId")
+        if item_source_id == "amazon-email" and cand_order_id:
+            same_order_rows = [
                 t
                 for t in working_ledger
-                if (t["id"] in created_in_batch_ids or t["id"] in claimed_existing_ids)
-                and accounts_are_compatible(
-                    t.get("meta", {}).get("account"), classified["account"], rules
+                if item_source_id in ((t.get("meta") or {}).get("sources") or [])
+                and (t.get("meta") or {}).get("orderId") == cand_order_id
+                and t["type"] == classified["type"]
+            ]
+            if same_order_rows:
+                # Check per-email/shipment groups or whole order sum
+                by_ext_grp: Dict[str, List[Dict[str, Any]]] = {}
+                for r_tx in same_order_rows:
+                    r_ext = str(((r_tx.get("meta") or {}).get("externalIds") or {}).get(item_source_id) or r_tx["id"])
+                    base_ext = re.sub(r"#split-\d+$", "", r_ext)
+                    by_ext_grp.setdefault(base_ext, []).append(r_tx)
+                matched_existing_order = any(
+                    abs(round(sum(float(x["amount"]) for x in grp), 2) - total_input_amount) <= 0.01
+                    for grp in by_ext_grp.values()
+                ) or (
+                    abs(round(sum(float(x["amount"]) for x in same_order_rows), 2) - total_input_amount) <= 0.01
                 )
-                and (
-                    t.get("hash") in candidate_hashes
-                    or bool(candidate_short_hashes & set(t.get("meta", {}).get("aliasHashes") or []))
-                )
-            ),
-            None,
-        )
-        if claimed_or_batch_exact and not ext_id:
-            classified["reviewReason"] = "duplicate"
-            classified["reviewDetail"] = (
-                f"Same-day identical charge (${classified['amount']:.2f} at {classified['description']}); "
-                "verify not a duplicate."
-            )
-            if "needs-review" not in classified["labels"]:
-                classified["labels"].append("needs-review")
+                if matched_existing_order:
+                    for m_tx in same_order_rows:
+                        if m_tx["id"] not in created_in_batch_ids:
+                            claimed_existing_ids.add(m_tx["id"])
+                    summary["skippedDuplicate"] += 1
+                    records.append(
+                        {
+                            "inputIndex": idx,
+                            "status": "skipped_exact_duplicate",
+                            "id": same_order_rows[0]["id"],
+                        }
+                    )
+                    continue
 
-        # 3. Check Pending -> Settled Upgrade with ±3d (or ±7d for month-end normalized Bilt rules) Settlement Date Drift
-        if not classified["provisional"] and not claimed_or_batch_exact:
+        is_enrich_only = bool(raw.get("enrichOnly"))
+        is_email_producer = item_source_id in ("amazon-email", "amazon-synchrony")
+
+        # 2. Check Exact Hash or Alias Hash Match (Unclaimed existing rows with compatible account first)
+        exact_match = None
+        if len(candidates) == 1 and not is_enrich_only:
+            exact_match = next(
+                (
+                    t
+                    for t in working_ledger
+                    if t["id"] not in created_in_batch_ids
+                    and t["id"] not in claimed_existing_ids
+                    and t["id"] not in skipped_locked_ids
+                    and accounts_are_compatible(
+                        t.get("meta", {}).get("account"), classified["account"], rules
+                    )
+                    and (
+                        t.get("hash") in candidate_hashes
+                        or bool(candidate_short_hashes & set(t.get("meta", {}).get("aliasHashes") or []))
+                    )
+                    # I4: distinct externalIds from the same source represent separate charges, not duplicates
+                    and not (
+                        ext_id
+                        and ((t.get("meta") or {}).get("externalIds") or {}).get(item_source_id)
+                        and re.sub(
+                            r"#split-\d+$",
+                            "",
+                            str(((t.get("meta") or {}).get("externalIds") or {}).get(item_source_id) or ""),
+                        )
+                        != ext_id
+                    )
+                ),
+                None,
+            )
+        if exact_match:
+            existing_sources = list((exact_match.get("meta") or {}).get("sources") or [])
+            is_cross_source = bool(existing_sources) and item_source_id not in existing_sources
+            is_cross_source_richer = is_cross_source and _candidate_is_richer(exact_match, classified)
+            if not is_cross_source_richer and not (is_email_producer and is_cross_source):
+                if row_is_pending(exact_match) and not classified["provisional"]:
+                    exact_month = (exact_match.get("date") or "")[:7]
+                    if exact_month in locked_month_set:
+                        skipped_locked_ids.add(exact_match["id"])
+                        summary["skippedLockedMonth"] += 1
+                        deferred_item = {
+                            "inputIndex": idx,
+                            "action": "updated_pending_to_settled",
+                            "lockedMonth": exact_month,
+                            "date": tx_date,
+                            "description": classified["description"],
+                            "amount": classified["amount"],
+                            "type": classified["type"],
+                            "existingId": exact_match["id"],
+                        }
+                        deferred_locked.append(deferred_item)
+                        records.append({"inputIndex": idx, "status": "skipped_locked_month", **deferred_item})
+                        continue
+                    claimed_existing_ids.add(exact_match["id"])
+                    user_edited = set(exact_match.get("meta", {}).get("userEdited") or [])
+                    if "notes" not in user_edited:
+                        exact_match["notes"] = (
+                            strip_pending_from_notes(exact_match.get("notes") or "")
+                            or strip_pending_from_notes(classified.get("notes") or "")
+                        )
+                    if (
+                        "description" not in user_edited
+                        and re.search(r"\bpending\b", exact_match.get("description") or "", re.IGNORECASE)
+                        and not re.search(r"\bpending\b", classified["description"], re.IGNORECASE)
+                    ):
+                        exact_match["description"] = classified["description"]
+                        exact_match["hash"] = compute_tx_hash(
+                            exact_match["date"],
+                            exact_match["description"],
+                            exact_match["amount"],
+                            exact_match["type"],
+                        )
+                    meta = dict(exact_match.get("meta") or {})
+                    meta["provisional"] = False
+                    meta["updatedAt"] = now_str
+                    meta["aliasHashes"] = list(
+                        dict.fromkeys([*(meta.get("aliasHashes") or []), short_h, raw_short_h])
+                    )
+                    if item_source_id not in (meta.get("sources") or []):
+                        meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), item_source_id]))
+                    if ext_id:
+                        ext_map = dict(meta.get("externalIds") or {})
+                        ext_map[item_source_id] = ext_id
+                        meta["externalIds"] = ext_map
+                    exact_match["meta"] = meta
+                    _upsert_update_op(exact_match, "updated_pending_to_settled")
+                    summary["updatedPendingToSettled"] += 1
+                    per_source_ingested[item_source_id] += 1
+                    records.append({"inputIndex": idx, "status": "updated_pending_to_settled", "id": exact_match["id"]})
+                    continue
+
+                claimed_existing_ids.add(exact_match["id"])
+                summary["skippedDuplicate"] += 1
+                records.append({"inputIndex": idx, "status": "skipped_exact_duplicate", "id": exact_match["id"]})
+                continue
+
+        # 2b. Check if an identical hash was already claimed or created in this batch on a compatible account (2nd identical charge)
+        claimed_or_batch_exact = None
+        if len(candidates) == 1 and not is_enrich_only:
+            claimed_or_batch_exact = next(
+                (
+                    t
+                    for t in working_ledger
+                    if (t["id"] in created_in_batch_ids or t["id"] in claimed_existing_ids)
+                    and (
+                        item_source_id in ((t.get("meta") or {}).get("sources") or [])
+                        or not ((t.get("meta") or {}).get("sources") or [])
+                    )
+                    and accounts_are_compatible(
+                        t.get("meta", {}).get("account"), classified["account"], rules
+                    )
+                    and (
+                        t.get("hash") in candidate_hashes
+                        or bool(candidate_short_hashes & set(t.get("meta", {}).get("aliasHashes") or []))
+                    )
+                ),
+                None,
+            )
+            if claimed_or_batch_exact and not ext_id:
+                classified["reviewReason"] = "duplicate"
+                classified["reviewDetail"] = (
+                    f"Same-day identical charge (${classified['amount']:.2f} at {classified['description']}); "
+                    "verify not a duplicate."
+                )
+                if "needs-review" not in classified["labels"]:
+                    classified["labels"].append("needs-review")
+
+        # 3 & 4. Pending -> Settled Upgrade & Restaurant Tip Drift
+        # M3: Never run bank settlement / tip-drift mutations for enrichOnly or email sources
+        if (
+            len(candidates) == 1
+            and not is_enrich_only
+            and not is_email_producer
+            and not classified["provisional"]
+            and not claimed_or_batch_exact
+        ):
             max_pending_drift = 7 if classified.get("normalizeMonthEndToFirstOfNextMonth") else 3
             pending_candidates = [
                 t
@@ -1874,20 +2366,16 @@ def reconcile_wallet_batch(
                 meta["aliasHashes"] = aliases
                 meta["provisional"] = False
                 meta["updatedAt"] = now_str
-                if source_id not in (meta.get("sources") or []):
-                    meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), source_id]))
+                if item_source_id not in (meta.get("sources") or []):
+                    meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), item_source_id]))
+                if ext_id:
+                    ext_map = dict(meta.get("externalIds") or {})
+                    ext_map[item_source_id] = ext_id
+                    meta["externalIds"] = ext_map
                 target["meta"] = meta
-                row_vals = tx_to_sheet_row(target)
-                update_ops.append(
-                    {
-                        "rowNumber": target.get("rowNumber"),
-                        "id": target["id"],
-                        "status": "updated_pending_to_settled",
-                        "tx": target,
-                        "row": row_vals,
-                    }
-                )
+                _upsert_update_op(target, "updated_pending_to_settled")
                 summary["updatedPendingToSettled"] += 1
+                per_source_ingested[item_source_id] += 1
                 records.append({"inputIndex": idx, "status": "updated_pending_to_settled", "id": target["id"]})
                 continue
 
@@ -1973,25 +2461,361 @@ def reconcile_wallet_batch(
                     meta["aliasHashes"] = aliases
                     meta["provisional"] = False
                     meta["updatedAt"] = now_str
-                    if source_id not in (meta.get("sources") or []):
-                        meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), source_id]))
+                    if item_source_id not in (meta.get("sources") or []):
+                        meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), item_source_id]))
                     target["meta"] = meta
-                    row_vals = tx_to_sheet_row(target)
-                    update_ops.append(
-                        {
-                            "rowNumber": target.get("rowNumber"),
-                            "id": target["id"],
-                            "status": "merged_tip_adjusted",
-                            "tx": target,
-                            "row": row_vals,
-                        }
-                    )
+                    _upsert_update_op(target, "merged_tip_adjusted")
                     summary["mergedTipAdjusted"] += 1
+                    per_source_ingested[item_source_id] += 1
                     records.append({"inputIndex": idx, "status": "merged_tip_adjusted", "id": target["id"]})
                     continue
 
+        # 4a. Cross-Source Enrichment & Split-Group Claiming (`merged_enriched`, ±cross_source_window_days, ±$0.01)
+        # 4a-i. Split-group sum match keyed per-shipment by base `externalIds["amazon-email"]` (M4), fallback to `orderId`
+        if len(candidates) == 1 and not claimed_or_batch_exact:
+            order_groups: Dict[str, List[Dict[str, Any]]] = {}
+            for t in working_ledger:
+                if t["id"] in skipped_locked_ids:
+                    continue
+                t_meta = t.get("meta") or {}
+                t_ext_ids = t_meta.get("externalIds") or {}
+                amzn_ext = t_ext_ids.get("amazon-email")
+                oid = t_meta.get("orderId")
+                if not amzn_ext and not oid:
+                    continue
+                if item_source_id in (t_meta.get("sources") or []):
+                    continue
+                if t_ext_ids.get(item_source_id):
+                    continue
+                if not accounts_are_compatible(t_meta.get("account"), classified["account"], rules):
+                    continue
+                group_key = (
+                    f"ext:{re.sub(r'#split-\d+$', '', str(amzn_ext))}"
+                    if amzn_ext
+                    else f"oid:{oid}"
+                )
+                order_groups.setdefault(group_key, []).append(t)
+
+            matched_group: Optional[List[Dict[str, Any]]] = None
+            for grp_txs in order_groups.values():
+                if len(grp_txs) < 2:
+                    continue
+                grp_sum = round(sum(float(gt["amount"]) for gt in grp_txs), 2)
+                first_tx = grp_txs[0]
+                if (
+                    all(gt["type"] == classified["type"] for gt in grp_txs)
+                    and abs(grp_sum - total_input_amount) <= 0.01
+                    and all(days_between(gt["date"], tx_date) <= cross_source_window_days for gt in grp_txs)
+                    and merchants_match(first_tx["description"], classified["description"])
+                ):
+                    matched_group = grp_txs
+                    break
+
+            if matched_group:
+                locked_hit = next(
+                    ((gt.get("date") or "")[:7] for gt in matched_group if (gt.get("date") or "")[:7] in locked_month_set),
+                    None,
+                )
+                if locked_hit:
+                    for gt in matched_group:
+                        skipped_locked_ids.add(gt["id"])
+                    summary["skippedLockedMonth"] += 1
+                    deferred_item = {
+                        "inputIndex": idx,
+                        "action": "merged_enriched",
+                        "lockedMonth": locked_hit,
+                        "date": tx_date,
+                        "description": classified["description"],
+                        "amount": total_input_amount,
+                        "type": classified["type"],
+                        "existingId": matched_group[0]["id"],
+                    }
+                    deferred_locked.append(deferred_item)
+                    records.append({"inputIndex": idx, "status": "skipped_locked_month", **deferred_item})
+                    continue
+
+                for g_idx, part in enumerate(matched_group):
+                    meta = dict(part.get("meta") or {})
+                    meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), item_source_id]))
+                    if ext_id:
+                        ext_map = dict(meta.get("externalIds") or {})
+                        ext_map[item_source_id] = f"{ext_id}#split-{g_idx + 1}"
+                        meta["externalIds"] = ext_map
+                    meta["aliasHashes"] = list(dict.fromkeys([*(meta.get("aliasHashes") or []), short_h]))
+                    if not meta.get("account") and classified.get("account"):
+                        meta["account"] = classified["account"]
+                    if not classified.get("provisional") and meta.get("provisional") and not is_email_producer:
+                        meta["provisional"] = False
+                    meta["updatedAt"] = now_str
+                    part["meta"] = meta
+                    _upsert_update_op(part, "merged_enriched")
+
+                summary["mergedEnriched"] += 1
+                per_source_ingested[item_source_id] += 1
+                records.append(
+                    {
+                        "inputIndex": idx,
+                        "status": "merged_enriched",
+                        "id": matched_group[0]["id"],
+                        "matchedIds": [gt["id"] for gt in matched_group],
+                    }
+                )
+                continue
+
+        # 4a-ii. Single unclaimed cross-source match (e.g. Amazon email enriching opaque Synchrony/Wallet row, or vice versa)
+        cross_matches = [
+            t
+            for t in working_ledger
+            if t["id"] not in skipped_locked_ids
+            and item_source_id not in ((t.get("meta") or {}).get("sources") or [])
+            and not ((t.get("meta") or {}).get("externalIds") or {}).get(item_source_id)
+            and t["type"] == classified["type"]
+            and abs(float(t["amount"]) - total_input_amount) <= 0.01
+            and days_between(t["date"], tx_date) <= cross_source_window_days
+            and accounts_are_compatible(
+                (t.get("meta") or {}).get("account"), classified["account"], rules
+            )
+            and merchants_match(t["description"], classified["description"])
+        ]
+        # I6: prefer un-enriched opaque rows first, then closest date match
+        cross_matches.sort(
+            key=lambda t: (
+                0 if is_opaque_marketplace(t.get("description") or "") else 1,
+                days_between(t["date"], tx_date),
+            )
+        )
+        if len(cross_matches) >= 1:
+            target = cross_matches[0]
+            target_month = (target.get("date") or "")[:7]
+            if target_month in locked_month_set:
+                skipped_locked_ids.add(target["id"])
+                summary["skippedLockedMonth"] += 1
+                deferred_item = {
+                    "inputIndex": idx,
+                    "action": "merged_enriched",
+                    "lockedMonth": target_month,
+                    "date": tx_date,
+                    "description": classified["description"],
+                    "amount": total_input_amount,
+                    "type": classified["type"],
+                    "existingId": target["id"],
+                }
+                deferred_locked.append(deferred_item)
+                records.append({"inputIndex": idx, "status": "skipped_locked_month", **deferred_item})
+                continue
+
+            user_edited = set((target.get("meta") or {}).get("userEdited") or [])
+            old_short = (target.get("hash") or "")[:16]
+
+            if len(candidates) == 1:
+                richer = _candidate_is_richer(target, classified)
+                meta = dict(target.get("meta") or {})
+                if richer:
+                    if "description" not in user_edited:
+                        target["description"] = classified["description"]
+                    if "category" not in user_edited:
+                        target["category"] = classified["category"]
+                    if "subCategory" not in user_edited:
+                        target["subCategory"] = classified.get("subCategory")
+                    if "spendingBucket" not in user_edited:
+                        target["spendingBucket"] = classified.get("spendingBucket")
+                    if "notes" not in user_edited and classified.get("notes"):
+                        existing_notes = (target.get("notes") or "").strip()
+                        if classified["notes"].lower() not in existing_notes.lower():
+                            target["notes"] = (
+                                f"{existing_notes} • {classified['notes']}"
+                                if existing_notes
+                                else classified["notes"]
+                            )
+                    meta["confidence"] = classified["confidence"]
+                    meta["categorizedBy"] = classified["categorizedBy"]
+                    if classified.get("reviewReason") != "category":
+                        target["meta"] = meta
+                        _clear_category_review(target, now_str)
+                        meta = dict(target.get("meta") or {})
+                    if classified.get("reviewReason") == "amount-mismatch":
+                        meta["review"] = {
+                            "reason": "amount-mismatch",
+                            "reasons": ["amount-mismatch"],
+                            "detail": classified.get("reviewDetail"),
+                            "flaggedAt": now_str,
+                        }
+                        if "needs-review" not in target["labels"]:
+                            target["labels"].append("needs-review")
+                if not classified.get("provisional") and meta.get("provisional") and not is_email_producer:
+                    meta["provisional"] = False
+                if classified.get("orderId") and not meta.get("orderId"):
+                    meta["orderId"] = classified["orderId"]
+                if not meta.get("account") and classified.get("account"):
+                    meta["account"] = classified["account"]
+                meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), item_source_id]))
+                if ext_id:
+                    ext_map = dict(meta.get("externalIds") or {})
+                    ext_map[item_source_id] = ext_id
+                    meta["externalIds"] = ext_map
+                target["hash"] = compute_tx_hash(
+                    target["date"], target["description"], target["amount"], target["type"]
+                )
+                meta["aliasHashes"] = list(
+                    dict.fromkeys(
+                        [
+                            *(meta.get("aliasHashes") or []),
+                            *([old_short] if old_short else []),
+                            short_h,
+                            target["hash"][:16],
+                        ]
+                    )
+                )
+                meta["updatedAt"] = now_str
+                target["meta"] = meta
+                _upsert_update_op(target, "merged_enriched")
+                summary["mergedEnriched"] += 1
+                per_source_ingested[item_source_id] += 1
+                records.append({"inputIndex": idx, "status": "merged_enriched", "id": target["id"]})
+                continue
+
+            # Multi-category split expansion (len(candidates) >= 2) onto an existing single opaque row
+            has_user_split_conflict = bool(user_edited & {"category", "subCategory", "spendingBucket", "amount"})
+            if has_user_split_conflict:
+                meta = dict(target.get("meta") or {})
+                if "description" not in user_edited:
+                    all_titles = [
+                        str(it.get("title") or "").strip()
+                        for it in (raw.get("items") or [])
+                        if isinstance(it, dict) and str(it.get("title") or "").strip()
+                    ]
+                    target["description"] = format_consolidated_item_description(
+                        resolve_merchant_prefix(raw), all_titles
+                    )
+                if classified.get("orderId") and not meta.get("orderId"):
+                    meta["orderId"] = classified["orderId"]
+                meta["sources"] = list(dict.fromkeys([*(meta.get("sources") or []), item_source_id]))
+                if ext_id:
+                    ext_map = dict(meta.get("externalIds") or {})
+                    ext_map[item_source_id] = ext_id
+                    meta["externalIds"] = ext_map
+                target["hash"] = compute_tx_hash(
+                    target["date"], target["description"], target["amount"], target["type"]
+                )
+                meta["aliasHashes"] = list(
+                    dict.fromkeys([*(meta.get("aliasHashes") or []), *([old_short] if old_short else []), target["hash"][:16]])
+                )
+                meta["updatedAt"] = now_str
+                target["meta"] = meta
+                _upsert_update_op(target, "merged_enriched")
+                summary["mergedEnriched"] += 1
+                per_source_ingested[item_source_id] += 1
+                records.append({"inputIndex": idx, "status": "merged_enriched", "id": target["id"]})
+                continue
+
+            # Reuse `target["id"]` & `rowNumber` for child 0 and append children 1..K-1
+            base_existing_sources = list((target.get("meta") or {}).get("sources") or [])
+            base_existing_ext_ids = dict((target.get("meta") or {}).get("externalIds") or {})
+            base_existing_account = (target.get("meta") or {}).get("account") or classified.get("account")
+            split_result_ids: List[str] = []
+
+            for c_idx, cand in enumerate(candidates):
+                suffixed_existing_ext: Dict[str, str] = {}
+                for src_k, ext_v in base_existing_ext_ids.items():
+                    if ext_v:
+                        base_v = re.sub(r"#split-\d+$", "", str(ext_v))
+                        suffixed_existing_ext[src_k] = f"{base_v}#split-{c_idx + 1}"
+
+                if c_idx == 0:
+                    target["amount"] = cand["amount"]
+                    if "description" not in user_edited:
+                        target["description"] = cand["description"]
+                    target["category"] = cand["category"]
+                    target["subCategory"] = cand.get("subCategory")
+                    target["spendingBucket"] = cand.get("spendingBucket")
+                    if "notes" not in user_edited and cand.get("notes"):
+                        existing_notes = (target.get("notes") or "").strip()
+                        if cand["notes"].lower() not in existing_notes.lower():
+                            target["notes"] = (
+                                f"{existing_notes} • {cand['notes']}"
+                                if existing_notes
+                                else cand["notes"]
+                            )
+                    target["labels"] = list(dict.fromkeys([*(target.get("labels") or []), *(cand.get("labels") or [])]))
+                    meta = dict(target.get("meta") or {})
+                    meta["sources"] = list(dict.fromkeys([*base_existing_sources, item_source_id]))
+                    if cand.get("externalId"):
+                        suffixed_existing_ext[item_source_id] = str(cand["externalId"])
+                    if suffixed_existing_ext:
+                        meta["externalIds"] = suffixed_existing_ext
+                    if cand.get("orderId"):
+                        meta["orderId"] = cand["orderId"]
+                    if base_existing_account:
+                        meta["account"] = base_existing_account
+                    meta["confidence"] = cand["confidence"]
+                    meta["categorizedBy"] = cand["categorizedBy"]
+                    target["hash"] = compute_tx_hash(
+                        target["date"], target["description"], target["amount"], target["type"]
+                    )
+                    meta["aliasHashes"] = list(
+                        dict.fromkeys(
+                            [*(meta.get("aliasHashes") or []), *([old_short] if old_short else []), target["hash"][:16]]
+                        )
+                    )
+                    meta["updatedAt"] = now_str
+                    target["meta"] = meta
+                    if cand.get("reviewReason") != "category":
+                        _clear_category_review(target, now_str)
+                    if cand.get("reviewReason") == "amount-mismatch":
+                        target["meta"]["review"] = {
+                            "reason": "amount-mismatch",
+                            "reasons": ["amount-mismatch"],
+                            "detail": cand.get("reviewDetail"),
+                            "flaggedAt": now_str,
+                        }
+                        if "needs-review" not in target["labels"]:
+                            target["labels"].append("needs-review")
+                    _upsert_update_op(target, "merged_enriched")
+                    split_result_ids.append(target["id"])
+                else:
+                    child_cand = dict(cand)
+                    if base_existing_account and not child_cand.get("account"):
+                        child_cand["account"] = base_existing_account
+                    child_tx = _insert_candidate_tx(
+                        child_cand,
+                        target["date"],
+                        raw_date,
+                        item_source_id,
+                        extra_sources=base_existing_sources,
+                        extra_external_ids=suffixed_existing_ext,
+                    )
+                    if "needs-review" in child_tx["labels"]:
+                        flagged_txs.append(child_tx)
+                    split_result_ids.append(child_tx["id"])
+
+            summary["mergedEnriched"] += 1
+            per_source_ingested[item_source_id] += 1
+            records.append(
+                {
+                    "inputIndex": idx,
+                    "status": "merged_enriched",
+                    "id": split_result_ids[0],
+                    "matchedIds": split_result_ids,
+                }
+            )
+            continue
+
+        # 4a-iii. `enrichOnly` Guard (e.g., Amazon order paid on Bilt/BofA card that syncs via Google Wallet)
+        if raw.get("enrichOnly"):
+            summary["skippedEnrichOnly"] += 1
+            records.append(
+                {
+                    "inputIndex": idx,
+                    "status": "skipped_enrich_only_unmatched",
+                    "date": tx_date,
+                    "amount": total_input_amount,
+                    "account": classified.get("account"),
+                }
+            )
+            continue
+
         # 4b. Check Ambiguous Duplicate Collision (±2d same merchant + amount + type + compatible account)
-        if not classified.get("reviewReason"):
+        if len(candidates) == 1 and not classified.get("reviewReason"):
             collision = next(
                 (
                     t
@@ -2025,107 +2849,99 @@ def reconcile_wallet_batch(
                 "lockedMonth": tx_date[:7],
                 "date": tx_date,
                 "description": classified["description"],
-                "amount": classified["amount"],
+                "amount": total_input_amount,
                 "type": classified["type"],
             }
             deferred_locked.append(deferred_item)
             records.append({"inputIndex": idx, "status": "skipped_locked_month", **deferred_item})
             continue
 
-        # 5. Insert New Transaction
-        new_id = str(raw.get("id") or uuid.uuid4())
-        review_obj = None
-        if classified["reviewReason"]:
-            review_obj = {
-                "reason": classified["reviewReason"],
-                "reasons": [classified["reviewReason"]],
-                "detail": classified["reviewDetail"],
-                "flaggedAt": now_str,
-            }
-        alias_hashes = list(dict.fromkeys([short_h, raw_short_h]))
-        meta_obj: Dict[str, Any] = {
-            "sources": [source_id],
-            "aliasHashes": alias_hashes,
-            "confidence": classified["confidence"],
-            "categorizedBy": classified["categorizedBy"],
-            "ingestedAt": now_str,
-            "updatedAt": now_str,
-        }
-        if ext_id:
-            meta_obj["externalIds"] = {source_id: ext_id}
-        if classified["account"]:
-            meta_obj["account"] = classified["account"]
-        if classified["provisional"]:
-            meta_obj["provisional"] = True
-        if review_obj:
-            meta_obj["review"] = review_obj
+        # 5. Insert 1..K New Transaction(s)
+        inserted_group: List[Dict[str, Any]] = []
+        any_flagged = False
+        first_review_reason = None
+        for c_idx, cand in enumerate(candidates):
+            explicit_row_id = str(raw.get("id")) if (c_idx == 0 and raw.get("id")) else None
+            new_tx = _insert_candidate_tx(
+                cand,
+                tx_date,
+                raw_date,
+                item_source_id,
+                explicit_id=explicit_row_id,
+            )
+            inserted_group.append(new_tx)
+            if "needs-review" in new_tx["labels"]:
+                any_flagged = True
+                if first_review_reason is None:
+                    first_review_reason = cand.get("reviewReason")
+                flagged_txs.append(new_tx)
 
-        new_tx: Dict[str, Any] = {
-            "id": new_id,
-            "date": tx_date,
-            "category": classified["category"],
-            "subCategory": classified["subCategory"],
-            "amount": classified["amount"],
-            "type": classified["type"],
-            "description": classified["description"],
-            "notes": classified["notes"],
-            "labels": classified["labels"],
-            "hash": tx_hash,
-            "spendingBucket": classified["spendingBucket"],
-            "meta": meta_obj,
-        }
-        working_ledger.append(new_tx)
-        created_in_batch_ids.add(new_id)
-        inserted_txs.append(new_tx)
-        append_rows.append(tx_to_sheet_row(new_tx))
-
-        if "needs-review" in new_tx["labels"]:
+        per_source_ingested[item_source_id] += 1
+        if any_flagged:
             summary["insertedFlagged"] += 1
-            flagged_txs.append(new_tx)
             records.append(
                 {
                     "inputIndex": idx,
                     "status": "inserted_flagged",
-                    "id": new_id,
-                    "reviewReason": classified["reviewReason"],
-                    "tx": new_tx,
+                    "id": inserted_group[0]["id"],
+                    "ids": [t["id"] for t in inserted_group],
+                    "reviewReason": first_review_reason,
+                    "tx": inserted_group[0],
                 }
             )
         else:
             summary["inserted"] += 1
-            records.append({"inputIndex": idx, "status": "inserted", "id": new_id, "tx": new_tx})
+            records.append(
+                {
+                    "inputIndex": idx,
+                    "status": "inserted",
+                    "id": inserted_group[0]["id"],
+                    "ids": [t["id"] for t in inserted_group],
+                    "tx": inserted_group[0],
+                }
+            )
+
+    # I8: Reconcile inserted / insertedFlagged counts directly from final appended row set
+    summary["inserted"] = sum(
+        1 for t in inserted_txs if "needs-review" not in (t.get("labels") or [])
+    )
+    summary["insertedFlagged"] = sum(
+        1 for t in inserted_txs if "needs-review" in (t.get("labels") or [])
+    )
 
     # Update IngestState (preserve deterministic tombstone order up to 2000 items)
     prev_sources = dict(ingest_state.get("sources") or {})
-    prev_src = dict(prev_sources.get(source_id) or {})
-    next_src_state: Dict[str, Any] = {
-        "sourceId": source_id,
-        "lastSyncAt": now_str,
-        "totalIngested": int(prev_src.get("totalIngested") or 0)
-        + summary["inserted"]
-        + summary["insertedFlagged"]
-        + summary["updatedPendingToSettled"]
-        + summary["mergedTipAdjusted"],
-    }
-    if prev_src.get("syncStartDate"):
-        next_src_state["syncStartDate"] = prev_src["syncStartDate"]
-    prev_sources[source_id] = next_src_state
+    if not per_source_ingested:
+        per_source_ingested[default_source_id] = 0
+    for src_key, src_count in per_source_ingested.items():
+        prev_src = dict(prev_sources.get(src_key) or {})
+        next_src_state: Dict[str, Any] = {
+            "sourceId": src_key,
+            "lastSyncAt": now_str,
+            "totalIngested": int(prev_src.get("totalIngested") or 0) + src_count,
+        }
+        if prev_src.get("syncStartDate"):
+            next_src_state["syncStartDate"] = prev_src["syncStartDate"]
+        prev_sources[src_key] = next_src_state
 
+    touched_sources = sorted(per_source_ingested.keys())
+    run_source_label = touched_sources[0] if len(touched_sources) == 1 else "+".join(touched_sources)
     recent_runs = list(ingest_state.get("recentRuns") or [])[-(MAX_RECENT_RUNS - 1):]
     recent_runs.append(
         {
             "runId": f"run-{int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)}",
-            "sourceId": source_id,
+            "sourceId": run_source_label,
             "timestamp": now_str,
             "inserted": summary["inserted"],
             "flagged": summary["insertedFlagged"],
-            "merged": summary["mergedTipAdjusted"],
+            "merged": summary["mergedTipAdjusted"] + summary["mergedEnriched"],
             "updated": summary["updatedPendingToSettled"],
             "removed": 0,
             "skipped": summary["skippedDuplicate"]
             + summary["skippedTombstoned"]
             + summary["skippedBeforeLookback"]
-            + summary["skippedLockedMonth"],
+            + summary["skippedLockedMonth"]
+            + summary["skippedEnrichOnly"],
         }
     )
 
@@ -2152,7 +2968,7 @@ def reconcile_wallet_batch(
 def format_digest_markdown(plan: Dict[str, Any]) -> str:
     s = plan["summary"]
     lines = [
-        "### 🌅 Nebula Expense — Morning Wallet Sync Digest",
+        "### 🌅 Nebula Expense — Morning Sync Digest",
         "",
         "| Metric | Count |",
         "| :--- | ---: |",
@@ -2161,8 +2977,11 @@ def format_digest_markdown(plan: Dict[str, Any]) -> str:
         f"| Inserted (`needs-review`) | {s['insertedFlagged']} |",
         f"| Upgraded Pending -> Settled | {s['updatedPendingToSettled']} |",
         f"| Restaurant Tip Adjusted | {s['mergedTipAdjusted']} |",
+        f"| Cross-Source Enriched / Split | {s.get('mergedEnriched', 0)} |",
         f"| Skipped (Duplicate / Tombstoned) | {s['skippedDuplicate'] + s['skippedTombstoned']} |",
     ]
+    if s.get("skippedEnrichOnly", 0) > 0:
+        lines.append(f"| Skipped (Enrich-Only Unmatched) | {s['skippedEnrichOnly']} |")
     if s.get("skippedLockedMonth", 0) > 0:
         lines.append(f"| Skipped (Locked Month) | {s['skippedLockedMonth']} |")
 
@@ -2187,7 +3006,7 @@ def format_digest_markdown(plan: Dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "#### 🔄 Updated In-Place (Pending -> Settled / Tip Drift)",
+                "#### 🔄 Updated In-Place (Settled / Tip Drift / Cross-Source Enriched)",
                 "| Row | Date | Description | Amount | Status |",
                 "| ---: | :--- | :--- | ---: | :--- |",
             ]
@@ -2364,9 +3183,14 @@ def build_gsheets_batch_requests(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Nebula Expense Tracker — Pure-Python Google Wallet 7-Day Rolling Reconciler"
+        description="Nebula Expense Tracker — Pure-Python Multi-Source Cloud Reconciler (Google Wallet + Gmail Amazon/Synchrony)"
     )
-    parser.add_argument("--input", "-i", required=True, help="Path to incoming Wallet JSON array or '-' for stdin")
+    parser.add_argument("--input", "-i", required=True, help="Path to incoming JSON array/object or '-' for stdin")
+    parser.add_argument(
+        "--source",
+        "-s",
+        help="Default sourceId for incoming items without per-row sourceId (e.g. 'gpay-plaid', 'amazon-synchrony', 'amazon-email')",
+    )
     parser.add_argument("--transactions-tsv", help="Path to exported Transactions.tsv from Google Sheets")
     parser.add_argument(
         "--transactions-json",
@@ -2388,6 +3212,12 @@ def main() -> int:
     parser.add_argument("--reference-date", help="Reference YYYY-MM-DD date for lookback window (default: today in --timezone)")
     parser.add_argument("--timezone", default=DEFAULT_TIMEZONE, help=f"IANA timezone for default date (default: {DEFAULT_TIMEZONE})")
     parser.add_argument("--lookback-days", type=int, default=7, help="Rolling lookback window in days (default: 7)")
+    parser.add_argument(
+        "--cross-source-window-days",
+        type=int,
+        default=4,
+        help="Cross-source enrichment matching window in days (default: 4)",
+    )
     parser.add_argument("--batch-out", help="Write `gsheets mutate batch -f` JSON payload to this file path")
     parser.add_argument("--format", choices=["json", "summary"], default="json", help="Output format")
     args = parser.parse_args()
@@ -2413,6 +3243,7 @@ def main() -> int:
         with open(args.input, "r", encoding="utf-8") as inf:
             raw_payload = json.load(inf)
 
+    payload_source = raw_payload.get("sourceId") if isinstance(raw_payload, dict) else None
     incoming_list = (
         raw_payload.get("transactions", raw_payload) if isinstance(raw_payload, dict) else raw_payload
     )
@@ -2429,13 +3260,30 @@ def main() -> int:
 
     ws_cfg = notes_meta.get("workspaceConfig")
     if isinstance(ws_cfg, dict):
+        ignored_keys: List[str] = []
         for cfg_key, cfg_val in ws_cfg.items():
             if cfg_key == "accountMap" and isinstance(cfg_val, dict):
                 merged_acc = dict(rules.get("accountMap") or {})
-                merged_acc.update(cfg_val)
+                for digits_k, entry_v in cfg_val.items():
+                    if (
+                        isinstance(digits_k, str)
+                        and re.fullmatch(r"\d{4}", digits_k)
+                        and isinstance(entry_v, dict)
+                        and isinstance(entry_v.get("label"), str)
+                        and 1 <= len(entry_v["label"].strip()) <= 64
+                    ):
+                        clean_entry: Dict[str, str] = {"label": entry_v["label"].strip()}
+                        disp = entry_v.get("displayName")
+                        if isinstance(disp, str) and 1 <= len(disp.strip()) <= 64:
+                            clean_entry["displayName"] = disp.strip()
+                        merged_acc[digits_k] = clean_entry
                 rules["accountMap"] = merged_acc
             else:
-                rules[cfg_key] = cfg_val
+                ignored_keys.append(str(cfg_key))
+        if ignored_keys:
+            sys.stderr.write(
+                f"Warning: Ignored non-allowlisted __meta_workspace_config__ keys: {', '.join(sorted(ignored_keys))}\n"
+            )
 
     if args.transactions_json:
         existing_txs = load_transactions_json(args.transactions_json, rules)
@@ -2455,6 +3303,8 @@ def main() -> int:
         lookback_days=args.lookback_days,
         locked_months=locked_months,
         timezone_name=args.timezone,
+        source_id=args.source or payload_source,
+        cross_source_window_days=args.cross_source_window_days,
     )
 
     batch_reqs = build_gsheets_batch_requests(plan, notes_meta)

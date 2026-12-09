@@ -16,6 +16,12 @@ Guarantees:
    `non-monthly`, `imported`, and known account names) from `labels` (Col I),
    preserving `refund`, `reimbursement`, `duplicate-verified`, unresolved
    `needs-review`, and every custom user tag.
+
+Safety:
+  - 100% Python 3 standard library; zero subprocess calls, zero network calls, zero `eval`/`exec`,
+    and zero environment secret reads.
+  - Offline planner that emits `value_input: "RAW"` batch ops only when `--batch-out` is passed
+    without `--dry-run`.
 """
 
 from __future__ import annotations
