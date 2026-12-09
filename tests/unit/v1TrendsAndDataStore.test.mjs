@@ -522,9 +522,16 @@ test('SET-01/G7: workspacePortability exports, validates, strips __meta_ notes, 
     exportedAt: '2026-11-12T10:00:00.000Z',
   });
   assert.equal(snapshot.schemaVersion, 1);
-  assert.equal(snapshot.app, 'nebula-expense-tracker');
+  assert.equal(snapshot.app, 'nidhi');
   assert.equal(snapshot.transactions[0].id, 'tx-2'); // Chronological sort (2026-10-01 first)
   assert.ok(snapshot.categories.every(c => typeof c.emoji === 'string' && c.emoji.length > 0));
+
+  // Backward compatibility: legacy Nebula snapshots (app: 'nebula-expense-tracker') still import cleanly
+  const legacyJson = JSON.stringify({ ...snapshot, app: 'nebula-expense-tracker' });
+  const legacyParsed = parseAndValidateWorkspaceSnapshot(legacyJson);
+  assert.equal(legacyParsed.ok, true);
+  assert.equal(legacyParsed.snapshot.app, 'nidhi');
+  assert.equal(legacyParsed.snapshot.transactions.length, snapshot.transactions.length);
 
   // Verify real CLI round-trip with export_expense_context.py --state-file
   const tmpFile = path.join(os.tmpdir(), `nebula-snap-test-${process.pid}-${Date.now()}.json`);

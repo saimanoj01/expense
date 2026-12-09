@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
-import { motion, useMotionValue, useSpring } from 'framer-motion';
+import { motion, useMotionValue, useReducedMotion, useSpring } from 'framer-motion';
 import type { Transaction, Category } from '../../services/storage';
 import { formatMoney, splitMoneyParts } from '../../utils/formatters';
 import { dur, ease } from '../../theme/motion';
@@ -33,6 +33,7 @@ export const SpendTimeline: React.FC<SpendTimelineProps> = ({
   className = '',
 }) => {
   const { navigate } = useNavigation();
+  const prefersReduced = useReducedMotion();
   const containerRef = useRef<HTMLDivElement>(null);
   const pointerDownXRef = useRef<number | null>(null);
   const didDragRef = useRef<boolean>(false);
@@ -426,6 +427,36 @@ export const SpendTimeline: React.FC<SpendTimelineProps> = ({
             />
           )}
 
+          {/* Champagne-gold terminal beacon on latest point (when not actively scrubbing) */}
+          {scrubIdx === null && currentPath && model.cutoffIndex > 0 && (
+            <g aria-hidden="true" className="pointer-events-none">
+              <motion.circle
+                cx={getX(maxScrubIdx)}
+                cy={getY(model.currentCum[maxScrubIdx] || 0)}
+                r="6"
+                fill="hsl(var(--gold) / 0.24)"
+                animate={
+                  prefersReduced
+                    ? undefined
+                    : { scale: [0.85, 1.35, 0.85], opacity: [0.55, 0.15, 0.55] }
+                }
+                transition={
+                  prefersReduced
+                    ? undefined
+                    : { duration: 3.2, repeat: Infinity, ease: 'easeInOut' }
+                }
+              />
+              <circle
+                cx={getX(maxScrubIdx)}
+                cy={getY(model.currentCum[maxScrubIdx] || 0)}
+                r="3"
+                fill="hsl(var(--gold-bright))"
+                stroke="hsl(var(--background))"
+                strokeWidth="1.25"
+              />
+            </g>
+          )}
+
           {/* Scrub vertical hairline & dot */}
           {scrubIdx !== null && model.cutoffIndex > 0 && (
             <>
@@ -434,14 +465,14 @@ export const SpendTimeline: React.FC<SpendTimelineProps> = ({
                 x2={springX}
                 y1={padTop}
                 y2={padTop + chartH}
-                stroke="hsl(var(--faint))"
+                stroke="hsl(var(--gold) / 0.55)"
                 strokeWidth="1"
               />
               <motion.circle
                 cx={springX}
                 cy={springY}
                 r="3.5"
-                fill="hsl(var(--foreground))"
+                fill="hsl(var(--gold-bright))"
                 stroke="hsl(var(--background))"
                 strokeWidth="1.5"
               />

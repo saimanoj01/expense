@@ -34,7 +34,7 @@ export function Navbar({
   // On mobile (<768px), render a clean 52px top bar with zero overflow.
   return (
     <header
-      className={`print:hidden shrink-0 sticky top-0 z-30 h-[52px] border-b border-border bg-background/85 backdrop-blur-md px-4 flex items-center justify-between gap-2 ${
+      className={`print:hidden shrink-0 sticky top-0 z-30 min-h-[calc(52px+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] border-b border-border bg-background/85 backdrop-blur-md px-4 flex items-center justify-between gap-2 ${
         isAuthenticated ? 'md:hidden' : ''
       }`}
     >
@@ -46,11 +46,19 @@ export function Navbar({
         }
         className="flex items-center gap-2 min-w-0 text-left focus-visible:ring-2 ring-ring/40 rounded-[10px]"
       >
-        <div className="w-7 h-7 rounded-[8px] bg-surface2 border border-border text-foreground flex items-center justify-center font-semibold text-label shrink-0">
-          {(activeProject?.name || 'N').charAt(0).toUpperCase()}
-        </div>
+        {isAuthenticated ? (
+          <div className="w-7 h-7 rounded-[8px] bg-surface2 border border-border text-foreground flex items-center justify-center font-semibold text-label shrink-0">
+            {(activeProject?.name || 'N').charAt(0).toUpperCase()}
+          </div>
+        ) : (
+          <img
+            src={`${import.meta.env.BASE_URL}icon-192.png`}
+            alt="Nidhi"
+            className="w-7 h-7 rounded-[8px] border border-[hsl(var(--gold)/0.3)] object-cover shrink-0"
+          />
+        )}
         <span className="font-semibold text-body text-foreground truncate max-w-[180px]">
-          {isAuthenticated ? activeProject?.name || 'Workspace' : 'Nebula'}
+          {isAuthenticated ? activeProject?.name || 'Workspace' : 'Nidhi'}
         </span>
       </button>
 

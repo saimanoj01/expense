@@ -1031,7 +1031,7 @@ export function TransactionsView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `nebula-transactions-${month || 'all'}.csv`;
+    link.download = `nidhi-transactions-${month || 'all'}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

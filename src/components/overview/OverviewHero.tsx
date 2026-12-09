@@ -9,6 +9,8 @@ import {
 import { formatMonthLabel } from '../../utils/navigation';
 import { useNavigation } from '../../hooks/useNavigation';
 import { RollingNumber } from '../motion/RollingNumber';
+import { SpotlightButton } from '../motion/SpotlightCard';
+import { VaultProgressBar } from '../motion/VaultProgressBar';
 import { bucketColor, negativeColor } from '../../theme/buckets';
 import { computeSafeToSpendRunway } from '../../utils/metrics';
 import type { MonthPhaseInfo } from '../../utils/metrics';
@@ -432,7 +434,7 @@ export const OverviewHero: React.FC<OverviewHeroProps> = ({
 
       {/* Right: Forward-Looking Safe-to-Spend Runway */}
       {runway.visible && (
-        <button
+        <SpotlightButton
           type="button"
           data-testid={isOverview ? 'hero-safe-to-spend' : undefined}
           onClick={() => navigate(runway.targetHref)}
@@ -440,7 +442,7 @@ export const OverviewHero: React.FC<OverviewHeroProps> = ({
         >
           <div className="flex items-center justify-between gap-2 text-label text-muted-foreground">
             <span className="font-medium">{runway.eyebrow}</span>
-            <ChevronRight className="w-3.5 h-3.5 text-faint group-hover:text-foreground transition-colors shrink-0" />
+            <ChevronRight className="w-3.5 h-3.5 text-faint group-hover:text-[hsl(var(--gold))] group-hover:translate-x-0.5 transition-all shrink-0" />
           </div>
           <div
             className={`text-[18px] leading-[22px] font-semibold tracking-tight tabular-nums num mt-0.5 ${
@@ -454,25 +456,17 @@ export const OverviewHero: React.FC<OverviewHeroProps> = ({
           </div>
 
           {(runway.mode === 'variable-budget' || runway.mode === 'flex-pool') && (
-            <div className="relative w-full h-1.5 bg-surface2 rounded-full overflow-hidden mt-1.5">
-              <div
-                style={{
-                  width: `${runway.utilizationPct}%`,
-                  backgroundColor: runway.isNegative
-                    ? negativeColor()
-                    : bucketColor('flexible'),
-                }}
-                className="h-full rounded-full"
-              />
-              {runway.paceTickPct !== null && (
-                <div
-                  style={{ left: `${runway.paceTickPct}%` }}
-                  className="absolute top-0 bottom-0 w-[2px] bg-faint pointer-events-none"
-                />
-              )}
-            </div>
+            <VaultProgressBar
+              percent={runway.utilizationPct}
+              fillColor={runway.isNegative ? negativeColor() : bucketColor('flexible')}
+              heightClass="h-1.5"
+              trackClassName="bg-surface2"
+              pacePercent={runway.paceTickPct}
+              showGoldTip={!runway.isNegative}
+              className="mt-1.5"
+            />
           )}
-        </button>
+        </SpotlightButton>
       )}
     </div>
   );

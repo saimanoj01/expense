@@ -14,9 +14,9 @@ import { bucketSource } from './categorizer';
 import { getLocalTodayDate } from './csv';
 import { isTransactionNeedsReview, isTransactionPending } from './transactionTaxonomy';
 
-export interface NebulaWorkspaceSnapshotV1 {
+export interface NidhiWorkspaceSnapshotV1 {
   schemaVersion: 1;
-  app: 'nebula-expense-tracker';
+  app: 'nidhi' | 'nebula-expense-tracker';
   exportedAt: string; // ISO 8601
   updatedAt: string; // ISO 8601 (expense-ingest --state-file contract)
   projectId: string; // Active project ID (expense-ingest contract)
@@ -29,6 +29,8 @@ export interface NebulaWorkspaceSnapshotV1 {
   locks: MonthlyLock[];
   ingestState: IngestState;
 }
+
+export type NebulaWorkspaceSnapshotV1 = NidhiWorkspaceSnapshotV1;
 
 export interface SnapshotValidationSummary {
   projectName: string;
@@ -178,7 +180,7 @@ export async function buildWorkspaceSnapshot(params: {
 
   return {
     schemaVersion: 1,
-    app: 'nebula-expense-tracker',
+    app: 'nidhi',
     exportedAt: nowIso,
     updatedAt: nowIso,
     projectId: project.id,
@@ -223,7 +225,7 @@ export function downloadWorkspaceSnapshotJson(
   snapshot: NebulaWorkspaceSnapshotV1,
   todayStr: string = getLocalTodayDate()
 ): string {
-  const filename = `nebula-workspace-${slugifyWorkspaceName(snapshot.project.name)}-${todayStr}.json`;
+  const filename = `nidhi-workspace-${slugifyWorkspaceName(snapshot.project.name)}-${todayStr}.json`;
   triggerFileDownload(
     serializeWorkspaceSnapshot(snapshot),
     filename,
@@ -248,7 +250,7 @@ export function parseAndValidateWorkspaceSnapshot(
   try {
     raw = JSON.parse(jsonText);
   } catch {
-    return { ok: false, error: 'Invalid JSON syntax. Please select a valid Nebula workspace JSON file.' };
+    return { ok: false, error: 'Invalid JSON syntax. Please select a valid Nidhi workspace JSON file.' };
   }
 
   if (!isPlainObject(raw)) {
@@ -579,7 +581,7 @@ export function parseAndValidateWorkspaceSnapshot(
 
   const snapshot: NebulaWorkspaceSnapshotV1 = {
     schemaVersion: 1,
-    app: 'nebula-expense-tracker',
+    app: 'nidhi',
     exportedAt,
     updatedAt,
     projectId: resolvedProjectId,

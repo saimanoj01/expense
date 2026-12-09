@@ -9,6 +9,7 @@ export interface ToastAction {
 }
 
 export interface ToastOptions {
+  id?: string | number;
   duration?: number;
   action?: ToastAction;
   toastTestId?: string;
@@ -62,6 +63,7 @@ export function showToast(
       </div>
     ),
     {
+      id: options?.id,
       duration: options?.duration ?? (options?.action ? 6000 : 4000),
     }
   );

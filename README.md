@@ -1,10 +1,12 @@
 <div align="center">
 
-# Nebula Expense Tracker
+![Nidhi](docs/nidhi-banner.jpg)
 
-**A calm, serverless budgeting app. Your ledger lives in your own Google Sheet.**
+# Nidhi
 
-Track spending month by month, plan budgets, see long-term trends and close each month with a print-ready statement. There is no backend and no database to run. Hand the data to your AI assistant through the bundled agent skills.
+**Calm personal finance, in your own Sheet.**
+
+Track spending month by month, plan budgets, see long-term trends and close each month with a print-ready statement. There is no backend and no database to run. Install it as a PWA on Android, iOS, or desktop — and hand the data to your AI assistant through the bundled agent skills.
 
 [**Live app →**](https://saimanoj01.github.io/expense/) · [Releases](https://github.com/saimanoj01/expense/releases) · [Agent skills](#-ai-via-agent-skills)
 
@@ -17,6 +19,7 @@ Track spending month by month, plan budgets, see long-term trends and close each
 ## ✨ Highlights
 
 - **Your data, your Sheet.** Sign in with Google and each workspace is stored as a normal spreadsheet in your Drive (`Transactions`, `Categories`, `Budgets`, `Locks`, `Notes`). You can open it, share it or back it up like any other file.
+- **Installable PWA.** Offline-ready app shell, scoped service worker updates, and native standalone mode on Android, iOS, and desktop.
 - **Try it without an account.** Demo / Mock mode runs fully in the browser using `localStorage`.
 - **Three spending buckets.** Each expense is **Fixed**, **Variable** or **Non-monthly**, so a one-off flight doesn't hide an overspent grocery budget.
 - **Drill down from month to transaction.** Overview → bucket → category → individual transactions, all deep-linkable through the URL.
@@ -61,7 +64,7 @@ The app requests the `drive.file`, `drive.readonly` and `spreadsheets` scopes. Y
 
 ## 🤖 AI via agent skills
 
-Nebula has no AI built into the app. It is meant to be a **clean, well-structured data store**, and analysis is handed off to your AI agent through the skills in [`.agents/skills`](.agents/skills):
+Nidhi has no AI built into the app. It is meant to be a **clean, well-structured data store**, and analysis is handed off to your AI agent through the skills in [`.agents/skills`](.agents/skills):
 
 | Skill | What it does |
 |---|---|
@@ -72,7 +75,7 @@ Both skills work with the live Google Sheet or with an offline **workspace JSON 
 
 ```bash
 python3 .agents/skills/expense-qna/scripts/export_expense_context.py \
-  --state-file ./nebula-workspace.json --month 2026-10 --scope quarter --redact
+  --state-file ./nidhi-workspace.json --month 2026-10 --scope quarter --redact
 ```
 
 ## 🧱 Tech stack

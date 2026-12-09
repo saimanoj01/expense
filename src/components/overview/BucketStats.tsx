@@ -7,6 +7,8 @@ import { splitMoneyParts } from '../../utils/formatters';
 import { delta, deltaToneClass, DeltaKind } from '../../utils/delta';
 import { useNavigation } from '../../hooks/useNavigation';
 import { RollingNumber } from '../motion/RollingNumber';
+import { SpotlightButton } from '../motion/SpotlightCard';
+import { VaultProgressBar } from '../motion/VaultProgressBar';
 
 export interface BucketStatsProps {
   selectedMonth: string;
@@ -207,12 +209,13 @@ export const BucketStats: React.FC<BucketStatsProps> = ({
           : 0;
 
         return (
-          <motion.button
+          <SpotlightButton
             key={col.key}
             type="button"
             data-testid={isOverview ? col.drillTestId : undefined}
             onClick={() => navigate(`#/month/${selectedMonth}/bucket/${col.route}`)}
-            className={`w-full min-h-[44px] p-2 rounded-[10px] bg-surface2/35 lg:bg-transparent hover:bg-surface2 transition-colors text-left flex flex-col items-start justify-between gap-1 focus-visible:ring-2 ring-ring/40 ring-offset-2 ring-offset-background ${
+            contentClassName="flex flex-col items-start justify-between gap-1 h-full"
+            className={`w-full min-h-[44px] p-2 rounded-[10px] bg-surface2/35 lg:bg-transparent hover:bg-surface2 transition-colors text-left focus-visible:ring-2 ring-ring/40 ring-offset-2 ring-offset-background ${
               col.isInflow
                 ? 'col-span-2 lg:col-span-1 lg:border-r lg:border-border/60 lg:rounded-r-none lg:pr-3'
                 : ''
@@ -223,7 +226,11 @@ export const BucketStats: React.FC<BucketStatsProps> = ({
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
                   className={`w-2 h-2 rounded-full shrink-0 ${
-                    col.isInflow ? 'ring-2 ring-bucket-saved/30' : ''
+                    col.isInflow
+                      ? 'ring-2 ring-bucket-saved/30'
+                      : col.key === 'saved' && !col.isNegativeTone
+                      ? 'ring-2 ring-[hsl(var(--gold)/0.38)]'
+                      : ''
                   }`}
                   style={{ backgroundColor: col.dotColor }}
                 />
@@ -259,15 +266,13 @@ export const BucketStats: React.FC<BucketStatsProps> = ({
 
             {/* Optional 3px Bucket Budget Health Bar */}
             {showBudgetBar && (
-              <div className="w-full h-[3px] bg-surface2 rounded-full overflow-hidden">
-                <div
-                  style={{
-                    width: `${budgetPct}%`,
-                    backgroundColor: overBucketBudget ? negativeColor() : col.dotColor,
-                  }}
-                  className="h-full rounded-full"
-                />
-              </div>
+              <VaultProgressBar
+                percent={budgetPct}
+                fillColor={overBucketBudget ? negativeColor() : col.dotColor}
+                heightClass="h-[3px]"
+                trackClassName="bg-surface2"
+                showGoldTip={!overBucketBudget}
+              />
             )}
 
             {/* MoM Delta Row */}
@@ -279,7 +284,7 @@ export const BucketStats: React.FC<BucketStatsProps> = ({
             >
               {d.text}
             </span>
-          </motion.button>
+          </SpotlightButton>
         );
       })}
     </div>

@@ -315,7 +315,7 @@ export function SettingsView({
     );
     const csvContent = buildTransactionsCsvExport(sorted, categories);
     const slug = slugifyWorkspaceName(activeProject?.name);
-    const filename = `nebula-transactions-${slug}-${getLocalTodayDate()}.csv`;
+    const filename = `nidhi-transactions-${slug}-${getLocalTodayDate()}.csv`;
     triggerFileDownload(csvContent, filename, 'text/csv;charset=utf-8;');
     showToast(`Exported ${sorted.length} transactions to CSV`);
   };
@@ -576,7 +576,7 @@ export function SettingsView({
             <div>
               <h2 className="text-heading text-foreground">Data Store, Backups & Portability</h2>
               <p className="text-label text-muted-foreground">
-                Lossless JSON snapshots round-trip 1:1 with Nebula and CLI <code className="text-foreground">--state-file</code> workflows
+                Lossless JSON snapshots round-trip 1:1 with Nidhi and CLI <code className="text-foreground">--state-file</code> workflows
               </p>
             </div>
           </div>
