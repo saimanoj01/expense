@@ -1,15 +1,55 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { showToast } from '../utils/toast';
 import {
   generateOAuthCsrfState,
   parseOAuthCallbackHash,
+  parseOAuthCallbackSearch,
   validateOAuthCsrfState,
+  type OAuthSearchCallback,
 } from '../utils/oauth';
+import {
+  AUTH_PROXY_URL_STORAGE_KEY,
+  OAuthProxyError,
+  buildGoogleAuthUrl,
+  clearOAuthSearchParams,
+  clearPendingOAuthTx,
+  clearSealedRefreshRecord,
+  consumePendingOAuthTx,
+  exchangeCodeViaProxy,
+  generatePkcePair,
+  getMatchingSealedRefreshRecord,
+  isOAuthCodeCallbackSearch,
+  isPermanentAuthError,
+  isTransientAuthError,
+  normalizeAuthProxyUrl,
+  readSealedRefreshRecord,
+  requestProxyAccessToken,
+  resetProxyRefreshBackoff,
+  resetProxyRefreshController,
+  resolveAuthProxyUrl,
+  revokeViaProxy,
+  savePendingOAuthTx,
+  saveSealedRefreshRecord,
+  stripOAuthSearchParams,
+  type SealedRefreshRecord,
+} from '../utils/oauthProxy';
 
 export interface User {
   email: string;
   name: string;
   picture?: string;
+}
+
+export type AuthPersistenceMode = 'proxy' | 'browser' | 'mock';
+
+export interface LoginOptions {
+  forceAccountSelect?: boolean;
+}
+
+export interface RefreshAccessTokenOptions {
+  reason?: string;
+  force?: boolean;
+  throwOnTransient?: boolean;
 }
 
 export interface AuthContextType {
@@ -18,7 +58,15 @@ export interface AuthContextType {
   isLoading: boolean;
   isMockMode: boolean;
   googleClientIdExists: boolean;
-  login: () => Promise<void>;      // Triggers real Google OAuth (stub for now)
+  authPersistenceMode: AuthPersistenceMode;
+  hasSealedRefreshToken: boolean;
+  isRecoveringSession: boolean;
+  isOfflineSession: boolean;
+  refreshAccessToken: (options?: RefreshAccessTokenOptions) => Promise<string | null>;
+  login: {
+    (): Promise<void>;
+    (options?: LoginOptions): Promise<void>;
+  };
   loginAsMock: () => void;         // Triggers instant local storage mock login
   logout: () => Promise<void>;
   toggleMockMode: (mock: boolean) => void;
@@ -26,6 +74,115 @@ export interface AuthContextType {
   setShowSessionExpiredModal: (show: boolean) => void;
   authErrorToast: string | null;
   setAuthErrorToast: (msg: string | null) => void;
+}
+
+interface CustomWindow extends Window {
+  VITE_GOOGLE_CLIENT_ID?: string;
+  VITE_GOOGLE_AUTH_PROXY_URL?: string;
+  __PLAYWRIGHT__?: boolean;
+  __PLAYWRIGHT_TEST__?: boolean;
+  __LAST_OAUTH_URL__?: string;
+}
+
+const PROACTIVE_REFRESH_WINDOW_MS = 5 * 60 * 1000;
+const OAUTH_SCOPES = [
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/spreadsheets',
+  'email',
+  'profile',
+].join(' ');
+
+type CodeExchangeOutcome =
+  | { ok: true; user: User }
+  | { ok: false; errorMessage: string };
+
+// Module-level StrictMode guard keyed by single-use OAuth authorization code.
+// Ensures React 18 StrictMode double-invocations await the exact same outcome
+// and NEVER exchange the same authorization code twice.
+const codeExchangeOutcomes = new Map<string, Promise<CodeExchangeOutcome>>();
+
+function rememberCodeExchangeOutcome(
+  code: string,
+  promise: Promise<CodeExchangeOutcome>
+): void {
+  if (codeExchangeOutcomes.size >= 10) {
+    const oldestKey = codeExchangeOutcomes.keys().next().value;
+    if (oldestKey !== undefined) {
+      codeExchangeOutcomes.delete(oldestKey);
+    }
+  }
+  codeExchangeOutcomes.set(code, promise);
+}
+
+function safeLocalStorageGet(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeLocalStorageSet(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota / restricted storage errors
+  }
+}
+
+function safeLocalStorageRemove(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore restricted storage errors
+  }
+}
+
+function safeSessionStorageRemove(key: string): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore restricted storage errors
+  }
+}
+
+function getEffectiveAuthConfig(): { clientId: string | undefined; proxyUrl: string | null } {
+  const buildClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+  const win = typeof window !== 'undefined' ? (window as unknown as CustomWindow) : undefined;
+  const windowClientId = (win?.VITE_GOOGLE_CLIENT_ID || '').trim();
+  const customClientId = (safeLocalStorageGet('custom_google_client_id') || '').trim();
+
+  const clientId = buildClientId || windowClientId || customClientId || undefined;
+
+  const storageProxyOverride = normalizeAuthProxyUrl(
+    safeLocalStorageGet(AUTH_PROXY_URL_STORAGE_KEY)
+  );
+  const resolvedProxyUrl = resolveAuthProxyUrl({
+    envUrl: import.meta.env.VITE_GOOGLE_AUTH_PROXY_URL,
+    windowUrl: win?.VITE_GOOGLE_AUTH_PROXY_URL,
+    storage: typeof localStorage !== 'undefined' ? localStorage : null,
+  });
+
+  // If the active clientId comes from custom_google_client_id and differs from build-time
+  // VITE_GOOGLE_CLIENT_ID (and no explicit localStorage proxy override was also set),
+  // fall back to implicit mode so the default Worker never rejects with client_id_mismatch.
+  if (
+    clientId &&
+    clientId === customClientId &&
+    customClientId !== buildClientId &&
+    !storageProxyOverride
+  ) {
+    return { clientId, proxyUrl: null };
+  }
+
+  return { clientId, proxyUrl: resolvedProxyUrl };
 }
 
 function parseJwtExp(token: string): number | null {
@@ -85,6 +242,19 @@ function getTrackedTokenExpiresAt(token: string): number | null {
   }
 }
 
+function getTokenRemainingMs(token: string | null): number | null {
+  if (!token) return null;
+  const trackedExpiresAt = getTrackedTokenExpiresAt(token);
+  if (trackedExpiresAt !== null) {
+    return trackedExpiresAt - Date.now();
+  }
+  const jwtExp = parseJwtExp(token);
+  if (jwtExp !== null) {
+    return jwtExp - Date.now();
+  }
+  return null;
+}
+
 // eslint-disable-next-line react-refresh/only-export-components
 export function isInvalidOrExpiredToken(token: string | null): boolean {
   if (!token || token.trim() === '') {
@@ -116,63 +286,376 @@ export function isInvalidOrExpiredToken(token: string | null): boolean {
   return false;
 }
 
+function shouldRefreshTokenNow(): boolean {
+  const currentToken = safeLocalStorageGet('expense_google_token');
+  if (isInvalidOrExpiredToken(currentToken)) {
+    return true;
+  }
+  const remainingMs = getTokenRemainingMs(currentToken);
+  return remainingMs !== null && remainingMs <= PROACTIVE_REFRESH_WINDOW_MS;
+}
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const getPersistedGoogleUser = (): User => {
-  const saved = localStorage.getItem('expense_google_user');
-  if (saved) {
-    try {
-      return JSON.parse(saved);
-    } catch (_e) {
-      // Ignore corrupt saved user
+const readCachedGoogleUser = (): User | null => {
+  const saved = safeLocalStorageGet('expense_google_user');
+  if (!saved) return null;
+  try {
+    const parsed = JSON.parse(saved) as Partial<User> | null;
+    if (parsed && typeof parsed === 'object' && (typeof parsed.email === 'string' || typeof parsed.name === 'string')) {
+      return {
+        email: typeof parsed.email === 'string' && parsed.email.trim() ? parsed.email.trim() : 'cloud@example.com',
+        name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : 'Google User',
+        ...(typeof parsed.picture === 'string' ? { picture: parsed.picture } : {}),
+      };
     }
+  } catch {
+    // Ignore corrupt saved user
   }
-  return { email: 'cloud@example.com', name: 'Google User' };
+  return null;
 };
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(() => {
-    const token = localStorage.getItem('expense_google_token');
-    if (!isInvalidOrExpiredToken(token)) {
-      return getPersistedGoogleUser();
-    }
-    const mockUser = localStorage.getItem('expense_mock_session');
-    if (mockUser) {
-      try {
-        return JSON.parse(mockUser);
-      } catch (_e) {
-        // Ignore corrupt mock user session
-      }
-    }
-    return null;
-  });
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    const token = localStorage.getItem('expense_google_token');
-    if (!isInvalidOrExpiredToken(token)) return true;
-    return !!localStorage.getItem('expense_mock_session');
-  });
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [isMockMode, setIsMockMode] = useState<boolean>(() => {
-    const token = localStorage.getItem('expense_google_token');
-    if (!isInvalidOrExpiredToken(token)) return false;
-    return true;
-  });
+const getPersistedGoogleUser = (): User => {
+  return readCachedGoogleUser() || { email: 'cloud@example.com', name: 'Google User' };
+};
 
-  interface CustomWindow extends Window {
-    VITE_GOOGLE_CLIENT_ID?: string;
-    __PLAYWRIGHT__?: boolean;
+function findMatchingSealedRecord(
+  clientId: string | undefined,
+  proxyUrl: string | null,
+  cachedUser: User | null
+): SealedRefreshRecord | null {
+  if (!clientId || !proxyUrl) return null;
+  const rawRecord = readSealedRefreshRecord();
+  const expectedEmail =
+    rawRecord?.email && cachedUser?.email ? cachedUser.email : undefined;
+  return getMatchingSealedRefreshRecord({
+    clientId,
+    proxyUrl,
+    expectedEmail,
+  });
+}
+
+function scrubOAuthSearchWithReturnHash(returnHash?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const prevHash = window.location.hash || '';
+    const nextSearch = stripOAuthSearchParams(window.location.search);
+    const normalizedReturnHash =
+      returnHash &&
+      returnHash.startsWith('#/') &&
+      !returnHash.includes('access_token=') &&
+      !returnHash.includes('error=')
+        ? returnHash
+        : '';
+    const targetHash = normalizedReturnHash || prevHash;
+    const nextUrl = window.location.pathname + nextSearch + targetHash;
+    window.history.replaceState(null, '', nextUrl);
+    if (normalizedReturnHash && normalizedReturnHash !== prevHash) {
+      window.dispatchEvent(new Event('hashchange'));
+    }
+  } catch {
+    clearOAuthSearchParams();
+  }
+}
+
+function formatOAuthErrorToast(error: string, errorDescription?: string | null): string {
+  if (error === 'access_denied') {
+    return 'Access Denied';
+  }
+  if (errorDescription && errorDescription.trim()) {
+    return `Google sign-in failed: ${errorDescription.trim()}`;
+  }
+  return `Google sign-in failed (${error})`;
+}
+
+interface InitialAuthBootState {
+  user: User | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+  isMockMode: boolean;
+  isRecoveringSession: boolean;
+  hasSealedRefreshToken: boolean;
+  initialSearch: OAuthSearchCallback;
+  hasInitialProxyCallback: boolean;
+  needsBootRefresh: boolean;
+}
+
+function computeInitialAuthBootState(): InitialAuthBootState {
+  const { clientId, proxyUrl } = getEffectiveAuthConfig();
+  const token = safeLocalStorageGet('expense_google_token');
+  const hasValidToken = !isInvalidOrExpiredToken(token);
+  const cachedGoogleUser = readCachedGoogleUser();
+  const matchingSealed = findMatchingSealedRecord(clientId, proxyUrl, cachedGoogleUser);
+  const hasSealed = Boolean(matchingSealed);
+
+  const search = typeof window !== 'undefined' ? window.location.search : '';
+  const hash = typeof window !== 'undefined' ? window.location.hash : '';
+  const initialSearch = parseOAuthCallbackSearch(search);
+  const initialHash = parseOAuthCallbackHash(hash);
+  const hasInitialHashCallback =
+    initialHash.accessToken !== null || initialHash.error === 'access_denied';
+
+  const hasInitialProxyCallback = Boolean(proxyUrl) && isOAuthCodeCallbackSearch(search);
+  const needsBootRefresh = !hasInitialProxyCallback && !hasInitialHashCallback && !hasValidToken && hasSealed;
+
+  // Synchronous cold-boot recovery gate: prevent flashing mock mode or wiping cached user/projects
+  // while exchanging a PKCE ?code= callback or silently refreshing via a sealed refresh token.
+  if (hasInitialProxyCallback || needsBootRefresh) {
+    return {
+      user: cachedGoogleUser,
+      isAuthenticated: false,
+      isLoading: true,
+      isMockMode: false,
+      isRecoveringSession: true,
+      hasSealedRefreshToken: hasSealed,
+      initialSearch,
+      hasInitialProxyCallback,
+      needsBootRefresh,
+    };
   }
 
-  const getClientId = () => 
-    import.meta.env.VITE_GOOGLE_CLIENT_ID || 
-    (typeof window !== 'undefined' ? (window as unknown as CustomWindow).VITE_GOOGLE_CLIENT_ID : undefined) ||
-    localStorage.getItem('custom_google_client_id') ||
-    undefined;
-  const googleClientIdExists = !!getClientId();
+  if (hasValidToken) {
+    return {
+      user: getPersistedGoogleUser(),
+      isAuthenticated: true,
+      isLoading: false,
+      isMockMode: false,
+      isRecoveringSession: false,
+      hasSealedRefreshToken: hasSealed,
+      initialSearch,
+      hasInitialProxyCallback: false,
+      needsBootRefresh: false,
+    };
+  }
+
+  const mockUserRaw = safeLocalStorageGet('expense_mock_session');
+  let mockUser: User | null = null;
+  if (mockUserRaw) {
+    try {
+      mockUser = JSON.parse(mockUserRaw);
+    } catch {
+      // Ignore corrupt mock user session
+    }
+  }
+
+  return {
+    user: mockUser,
+    isAuthenticated: Boolean(mockUserRaw),
+    isLoading: false,
+    isMockMode: true,
+    isRecoveringSession: false,
+    hasSealedRefreshToken: hasSealed,
+    initialSearch,
+    hasInitialProxyCallback: false,
+    needsBootRefresh: false,
+  };
+}
+
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [initialBoot] = useState<InitialAuthBootState>(computeInitialAuthBootState);
+
+  const [user, setUser] = useState<User | null>(initialBoot.user);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(initialBoot.isAuthenticated);
+  const [isLoading, setIsLoading] = useState<boolean>(initialBoot.isLoading);
+  const [isMockMode, setIsMockMode] = useState<boolean>(initialBoot.isMockMode);
+  const [isRecoveringSession, setIsRecoveringSession] = useState<boolean>(
+    initialBoot.isRecoveringSession
+  );
+  const [isOfflineSession, setIsOfflineSession] = useState<boolean>(false);
+  const [hasSealedRefreshToken, setHasSealedRefreshToken] = useState<boolean>(
+    initialBoot.hasSealedRefreshToken
+  );
+
+  const { clientId: currentClientId, proxyUrl: effectiveProxyUrl } = getEffectiveAuthConfig();
+  const googleClientIdExists = Boolean(currentClientId);
+  const authPersistenceMode: AuthPersistenceMode = isMockMode
+    ? 'mock'
+    : effectiveProxyUrl
+    ? 'proxy'
+    : 'browser';
 
   const [showSessionExpiredModal, setShowSessionExpiredModal] = useState<boolean>(false);
   const [authErrorToast, setAuthErrorToast] = useState<string | null>(null);
+
   const loginInFlightRef = useRef<boolean>(false);
+  const bootRecoveryPromiseRef = useRef<Promise<string | null> | null>(null);
+  const sessionEpochRef = useRef<number>(0);
+
+  const clientIdRef = useRef<string | undefined>(currentClientId);
+  clientIdRef.current = currentClientId;
+
+  const proxyUrlRef = useRef<string | null>(effectiveProxyUrl);
+  proxyUrlRef.current = effectiveProxyUrl;
+
+  const userRef = useRef<User | null>(user);
+  userRef.current = user;
+
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
+
+  const isMockModeRef = useRef<boolean>(isMockMode);
+  isMockModeRef.current = isMockMode;
+
+  const isRecoveringSessionRef = useRef<boolean>(isRecoveringSession);
+  isRecoveringSessionRef.current = isRecoveringSession;
+
+  const isOfflineSessionRef = useRef<boolean>(isOfflineSession);
+  isOfflineSessionRef.current = isOfflineSession;
+
+  /**
+   * Referentially stable single-flight refresh handler backed by refs and the singleton
+   * `defaultProxyRefreshController` in `oauthProxy.ts`. Function identity NEVER changes so
+   * `AppContext`'s `GoogleSheetsAdapter` memoization stays intact across token rotations.
+   */
+  const refreshAccessToken = useCallback(
+    async (options?: RefreshAccessTokenOptions): Promise<string | null> => {
+      const epoch = sessionEpochRef.current;
+      const { clientId, proxyUrl } = getEffectiveAuthConfig();
+      const activeClientId = clientId || clientIdRef.current;
+      const activeProxyUrl = proxyUrl ?? proxyUrlRef.current;
+
+      if (!activeClientId || !activeProxyUrl) {
+        setHasSealedRefreshToken(false);
+        return null;
+      }
+
+      const cachedUser = userRef.current ?? readCachedGoogleUser();
+      const matchingRecord = findMatchingSealedRecord(
+        activeClientId,
+        activeProxyUrl,
+        cachedUser
+      );
+
+      if (!matchingRecord) {
+        setHasSealedRefreshToken(false);
+        return null;
+      }
+
+      const enterOfflineFallback = (err: OAuthProxyError): string | null => {
+        if (sessionEpochRef.current !== epoch) {
+          return null;
+        }
+        const offlineUser =
+          userRef.current ??
+          readCachedGoogleUser() ??
+          (matchingRecord.email
+            ? { email: matchingRecord.email, name: 'Google User' }
+            : null);
+
+        if (offlineUser) {
+          setUser(offlineUser);
+          setIsMockMode(false);
+          setIsAuthenticated(true);
+        }
+        setHasSealedRefreshToken(true);
+        setIsOfflineSession(true);
+
+        if (options?.throwOnTransient) {
+          throw err;
+        }
+        return null;
+      };
+
+      // Short-circuit cleanly when the browser already reports offline:
+      // NEVER wipe sealed refresh token or cached user, NEVER open session-expired modal.
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return enterOfflineFallback(
+          new OAuthProxyError('offline', 'Device is offline', { detail: 'Device is offline' })
+        );
+      }
+
+      const res = await requestProxyAccessToken({
+        proxyUrl: activeProxyUrl,
+        clientId: activeClientId,
+        sealedRefreshToken: matchingRecord.sealedToken,
+        force: options?.force,
+      });
+
+      // Abort if logout(), loginAsMock(), or a new login committed while refresh was in flight
+      if (sessionEpochRef.current !== epoch) {
+        return null;
+      }
+
+      if (res.ok) {
+        safeLocalStorageSet('expense_google_token', res.accessToken);
+        const safeExpiresAt =
+          res.expiresAt !== null && Number.isFinite(res.expiresAt) && res.expiresAt > Date.now()
+            ? res.expiresAt
+            : Date.now() + 3600 * 1000;
+        safeLocalStorageSet(
+          'expense_google_token_expires_at',
+          JSON.stringify({ token: res.accessToken, expiresAt: safeExpiresAt })
+        );
+
+        if (res.rotatedSealedRefreshToken) {
+          saveSealedRefreshRecord({
+            sealedToken: res.rotatedSealedRefreshToken,
+            clientId: activeClientId,
+            proxyUrl: activeProxyUrl,
+            email: matchingRecord.email || cachedUser?.email,
+            updatedAt: Date.now(),
+          });
+        }
+
+        const resolvedUser =
+          userRef.current ??
+          readCachedGoogleUser() ??
+          (matchingRecord.email
+            ? { email: matchingRecord.email, name: 'Google User' }
+            : { email: 'cloud@example.com', name: 'Google User' });
+
+        if (!readCachedGoogleUser()) {
+          safeLocalStorageSet('expense_google_user', JSON.stringify(resolvedUser));
+        }
+
+        safeLocalStorageRemove('expense_mock_session');
+        safeLocalStorageSet('pref_mock_mode', 'false');
+
+        setUser(resolvedUser);
+        setIsMockMode(false);
+        setHasSealedRefreshToken(true);
+        setIsOfflineSession(false);
+        setShowSessionExpiredModal(false);
+        setIsAuthenticated(true);
+        return res.accessToken;
+      }
+
+      if (isPermanentAuthError(res)) {
+        safeLocalStorageRemove('expense_google_token');
+        safeLocalStorageRemove('expense_google_token_expires_at');
+        clearSealedRefreshRecord();
+        resetProxyRefreshBackoff();
+
+        setHasSealedRefreshToken(false);
+        setIsOfflineSession(false);
+        if (options?.reason === 'boot') {
+          setIsAuthenticated(false);
+        }
+        setShowSessionExpiredModal(true);
+        return null;
+      }
+
+      // Transient error (network, timeout, 5xx, 429, throttled backoff, offline)
+      if (
+        isTransientAuthError(res) ||
+        res.throttled ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        const transientErr =
+          res.error instanceof OAuthProxyError
+            ? res.error
+            : new OAuthProxyError(
+                res.reason || 'network_error',
+                res.detail || 'Transient OAuth refresh failure',
+                { status: res.status, detail: res.detail }
+              );
+        return enterOfflineFallback(transientErr);
+      }
+
+      return null;
+    },
+    []
+  );
 
   // Reset in-flight login guard when returning from Google OAuth via browser back (bfcache)
   useEffect(() => {
@@ -194,12 +677,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [authErrorToast]);
 
-  // Proactively warn 5 minutes before opaque Google OAuth token expires and expire cleanly once
+  // Proactive 60-second expiry monitor:
+  // - Proxy mode (matching sealed refresh token): silently refreshes within 5 min of expiry (or when expired/offline).
+  // - Legacy browser/implicit mode: preserves existing 5-min warning toast + expiry modal behavior.
   useEffect(() => {
     if (!isAuthenticated || isMockMode) return;
     let warned = false;
     let expiredHandled = false;
+
     const checkExpiry = () => {
+      const { clientId, proxyUrl } = getEffectiveAuthConfig();
+      const matchingSealed = findMatchingSealedRecord(
+        clientId,
+        proxyUrl,
+        userRef.current ?? readCachedGoogleUser()
+      );
+
+      if (matchingSealed) {
+        if (isOfflineSessionRef.current || shouldRefreshTokenNow()) {
+          void refreshAccessToken({ reason: 'proactive' });
+        }
+        return;
+      }
+
       if (expiredHandled) return;
       const currentToken = localStorage.getItem('expense_google_token');
       if (!currentToken) return;
@@ -212,16 +712,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.removeItem('expense_google_token_expires_at');
         localStorage.removeItem('expense_google_user');
         setShowSessionExpiredModal(true);
-      } else if (remainingMs <= 5 * 60 * 1000 && !warned) {
+      } else if (remainingMs <= PROACTIVE_REFRESH_WINDOW_MS && !warned) {
         warned = true;
         showToast('Google session expires in under 5 minutes — save changes or sign in again soon.', 'error');
       }
     };
+
     const interval = window.setInterval(checkExpiry, 60_000);
     return () => window.clearInterval(interval);
-  }, [isAuthenticated, isMockMode]);
+  }, [isAuthenticated, isMockMode, refreshAccessToken]);
 
+  // Visibility resume & network online listeners for seamless PWA session persistence
   useEffect(() => {
+    if (isMockMode) return;
+
+    const hasActiveSealedSession = (): boolean => {
+      if (isRecoveringSessionRef.current) return false;
+      if (!isAuthenticatedRef.current && !isOfflineSessionRef.current) return false;
+      const { clientId, proxyUrl } = getEffectiveAuthConfig();
+      return Boolean(
+        findMatchingSealedRecord(clientId, proxyUrl, userRef.current ?? readCachedGoogleUser())
+      );
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!hasActiveSealedSession()) return;
+      if (isOfflineSessionRef.current || shouldRefreshTokenNow()) {
+        void refreshAccessToken({ reason: 'visibility' });
+      }
+    };
+
+    const handleOnline = () => {
+      if (!hasActiveSealedSession()) return;
+      if (isOfflineSessionRef.current || shouldRefreshTokenNow()) {
+        resetProxyRefreshBackoff();
+        void refreshAccessToken({ reason: 'online', force: true });
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isMockMode, refreshAccessToken]);
+
+  // Handle OAuth callbacks (?code=&state=, ?error=, #access_token=, #error=) and cold-boot recovery
+  useEffect(() => {
+    let cancelled = false;
+
     const scrubOAuthHash = () => {
       try {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -254,6 +795,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           scrubOAuthHash();
 
           if (token) {
+            const hashEpoch = ++sessionEpochRef.current;
+            const priorUser = readCachedGoogleUser();
             localStorage.setItem('expense_google_token', token);
             const expiresInSec = expiresInRaw ? parseInt(expiresInRaw, 10) : 3600;
             const safeExpiresSec = Number.isFinite(expiresInSec) && expiresInSec > 60 ? expiresInSec : 3600;
@@ -264,6 +807,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             localStorage.removeItem('expense_mock_session');
             localStorage.setItem('pref_mock_mode', 'false');
             setIsMockMode(false);
+            setIsOfflineSession(false);
             setShowSessionExpiredModal(false);
             let userProfile: User = { email: 'cloud@example.com', name: 'Google User' };
             try {
@@ -277,11 +821,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             } catch {
               // Network fallback
             }
+            if (cancelled || sessionEpochRef.current !== hashEpoch) {
+              return;
+            }
+            const priorEmail = priorUser?.email?.trim().toLowerCase();
+            const nextEmail = userProfile.email?.trim().toLowerCase();
+            if (priorEmail && nextEmail && priorEmail !== nextEmail) {
+              localStorage.removeItem('expense_google_projects');
+              localStorage.removeItem('expense_active_project_id');
+            }
             localStorage.setItem('expense_google_user', JSON.stringify(userProfile));
             setUser(userProfile);
             setIsAuthenticated(true);
           }
-          setIsLoading(false);
+          if (!cancelled) {
+            setIsLoading(false);
+          }
         } finally {
           handlingHash = false;
         }
@@ -293,12 +848,211 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const initialParsed = parseOAuthCallbackHash(window.location.hash);
-    const hasInitialOAuthCallback =
-      initialParsed.accessToken !== null || initialParsed.error === 'access_denied';
+    const runPkceCodeCallback = async (code: string, returnedState: string | null) => {
+      let outcomePromise = codeExchangeOutcomes.get(code);
+      if (!outcomePromise) {
+        // Synchronously consume single-use pending tx & scrub URL BEFORE any await (StrictMode guard)
+        const pendingTx = consumePendingOAuthTx();
+        safeSessionStorageRemove('oauth_csrf_state');
+        const { clientId, proxyUrl } = getEffectiveAuthConfig();
 
-    if (hasInitialOAuthCallback) {
+        if (!proxyUrl || !clientId) {
+          clearOAuthSearchParams();
+          outcomePromise = Promise.resolve({
+            ok: false,
+            errorMessage: 'Authentication error: OAuth proxy is not configured',
+          });
+        } else if (
+          !pendingTx ||
+          pendingTx.mode !== 'pkce' ||
+          !pendingTx.codeVerifier ||
+          !validateOAuthCsrfState(pendingTx.state, returnedState)
+        ) {
+          console.error('OAuth PKCE state mismatch or expired pending transaction');
+          clearOAuthSearchParams();
+          outcomePromise = Promise.resolve({
+            ok: false,
+            errorMessage: 'Authentication error: Invalid CSRF state',
+          });
+        } else {
+          scrubOAuthSearchWithReturnHash(pendingTx.returnHash);
+          const codeVerifier = pendingTx.codeVerifier;
+          const redirectUri = pendingTx.redirectUri;
+
+          outcomePromise = (async (): Promise<CodeExchangeOutcome> => {
+            const exchangeRes = await exchangeCodeViaProxy({
+              proxyUrl,
+              code,
+              codeVerifier,
+              redirectUri,
+              clientId,
+            });
+
+            if (!exchangeRes.ok) {
+              if (exchangeRes.reason === 'missing_refresh_token') {
+                return {
+                  ok: false,
+                  errorMessage:
+                    'Google did not issue a persistent refresh token. Please sign in again and allow offline access.',
+                };
+              }
+              if (exchangeRes.isTransient) {
+                return {
+                  ok: false,
+                  errorMessage: 'Could not complete Google sign-in due to a network error. Please try again.',
+                };
+              }
+              return {
+                ok: false,
+                errorMessage: exchangeRes.detail
+                  ? `Google sign-in failed: ${exchangeRes.detail}`
+                  : 'Google sign-in failed. Please try again.',
+              };
+            }
+
+            const priorUser = readCachedGoogleUser();
+            const priorSealed = readSealedRefreshRecord();
+            let userProfile: User = priorUser || { email: 'cloud@example.com', name: 'Google User' };
+            let fetchedEmail: string | undefined;
+
+            try {
+              const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+                headers: { Authorization: `Bearer ${exchangeRes.accessToken}` },
+              });
+              if (res.ok) {
+                const info = await res.json();
+                const email =
+                  typeof info.email === 'string' && info.email.trim()
+                    ? info.email.trim()
+                    : undefined;
+                fetchedEmail = email;
+                userProfile = {
+                  email: email || userProfile.email || 'cloud@example.com',
+                  name:
+                    typeof info.name === 'string' && info.name.trim()
+                      ? info.name.trim()
+                      : userProfile.name || 'Google User',
+                  ...(typeof info.picture === 'string'
+                    ? { picture: info.picture }
+                    : userProfile.picture
+                    ? { picture: userProfile.picture }
+                    : {}),
+                };
+              }
+            } catch {
+              // Network fallback: keep priorUser or default profile
+            }
+
+            const nextEmail = (fetchedEmail || userProfile.email)?.trim().toLowerCase();
+            const priorEmail = priorUser?.email?.trim().toLowerCase();
+            const priorSealedEmail = priorSealed?.email?.trim().toLowerCase();
+            if (
+              (priorEmail && nextEmail && priorEmail !== nextEmail) ||
+              (priorSealedEmail && nextEmail && priorSealedEmail !== nextEmail)
+            ) {
+              safeLocalStorageRemove('expense_google_projects');
+              safeLocalStorageRemove('expense_active_project_id');
+            }
+
+            safeLocalStorageSet('expense_google_token', exchangeRes.accessToken);
+            const safeExpiresAt =
+              exchangeRes.expiresAt !== null &&
+              Number.isFinite(exchangeRes.expiresAt) &&
+              exchangeRes.expiresAt > Date.now()
+                ? exchangeRes.expiresAt
+                : Date.now() + 3600 * 1000;
+            safeLocalStorageSet(
+              'expense_google_token_expires_at',
+              JSON.stringify({ token: exchangeRes.accessToken, expiresAt: safeExpiresAt })
+            );
+            safeLocalStorageSet('expense_google_user', JSON.stringify(userProfile));
+            safeLocalStorageRemove('expense_mock_session');
+            safeLocalStorageSet('pref_mock_mode', 'false');
+
+            saveSealedRefreshRecord({
+              sealedToken: exchangeRes.sealedRefreshToken,
+              clientId,
+              proxyUrl,
+              email: fetchedEmail || userProfile.email,
+              updatedAt: Date.now(),
+            });
+            resetProxyRefreshBackoff();
+
+            if (
+              typeof navigator !== 'undefined' &&
+              navigator.storage &&
+              typeof navigator.storage.persist === 'function'
+            ) {
+              navigator.storage.persist().catch(() => {});
+            }
+
+            return { ok: true, user: userProfile };
+          })();
+        }
+        rememberCodeExchangeOutcome(code, outcomePromise);
+      }
+
+      const callbackEpoch = sessionEpochRef.current;
+      const outcome = await outcomePromise;
+      if (cancelled || sessionEpochRef.current !== callbackEpoch) return;
+
+      if (outcome.ok) {
+        sessionEpochRef.current += 1;
+        setUser(outcome.user);
+        setIsMockMode(false);
+        setHasSealedRefreshToken(true);
+        setIsOfflineSession(false);
+        setShowSessionExpiredModal(false);
+        setIsAuthenticated(true);
+      } else {
+        setAuthErrorToast(outcome.errorMessage);
+        const { clientId, proxyUrl } = getEffectiveAuthConfig();
+        setHasSealedRefreshToken(
+          Boolean(findMatchingSealedRecord(clientId, proxyUrl, readCachedGoogleUser()))
+        );
+        const existingToken = safeLocalStorageGet('expense_google_token');
+        if (!isInvalidOrExpiredToken(existingToken)) {
+          setIsMockMode(false);
+          setUser(getPersistedGoogleUser());
+          setIsAuthenticated(true);
+        }
+      }
+      setIsRecoveringSession(false);
+      setIsLoading(false);
+    };
+
+    const { initialSearch } = initialBoot;
+    const initialParsedHash = parseOAuthCallbackHash(window.location.hash);
+    const hasInitialHashCallback =
+      initialParsedHash.accessToken !== null || initialParsedHash.error === 'access_denied';
+
+    if (initialSearch.error !== null) {
+      clearPendingOAuthTx();
+      safeSessionStorageRemove('oauth_csrf_state');
+      clearOAuthSearchParams();
+      setAuthErrorToast(formatOAuthErrorToast(initialSearch.error, initialSearch.errorDescription));
+      const existingToken = safeLocalStorageGet('expense_google_token');
+      if (!isInvalidOrExpiredToken(existingToken)) {
+        setIsMockMode(false);
+        setUser(getPersistedGoogleUser());
+        setIsAuthenticated(true);
+      }
+      setIsRecoveringSession(false);
+      setIsLoading(false);
+    } else if (initialSearch.code !== null) {
+      void runPkceCodeCallback(initialSearch.code, initialSearch.state);
+    } else if (hasInitialHashCallback) {
       void handleHashAuth();
+    } else if (initialBoot.needsBootRefresh) {
+      if (!bootRecoveryPromiseRef.current) {
+        bootRecoveryPromiseRef.current = refreshAccessToken({ reason: 'boot', force: true });
+      }
+      void bootRecoveryPromiseRef.current.finally(() => {
+        if (!cancelled) {
+          setIsRecoveringSession(false);
+          setIsLoading(false);
+        }
+      });
     } else {
       const googleToken = localStorage.getItem('expense_google_token');
 
@@ -313,22 +1067,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser(null);
           setIsAuthenticated(false);
         }
+        setIsRecoveringSession(false);
         setIsLoading(false);
       } else if (!isInvalidOrExpiredToken(googleToken)) {
         setIsMockMode(false);
         setUser(getPersistedGoogleUser());
         setIsAuthenticated(true);
+        setIsRecoveringSession(false);
         setIsLoading(false);
       } else {
+        setIsRecoveringSession(false);
         setIsLoading(false);
       }
     }
 
     window.addEventListener('hashchange', handleHashAuth);
-    return () => window.removeEventListener('hashchange', handleHashAuth);
-  }, []);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('hashchange', handleHashAuth);
+    };
+  }, [initialBoot, refreshAccessToken]);
 
   useEffect(() => {
+    // Short-circuit while cold-boot recovery, offline session, or session-expired reconnect prompt is active
+    // so cached Google user and workspace state are never wiped out prematurely.
+    if (isRecoveringSession || isOfflineSession || showSessionExpiredModal) {
+      return;
+    }
     const googleToken = localStorage.getItem('expense_google_token');
     if (!isInvalidOrExpiredToken(googleToken)) {
       return;
@@ -385,7 +1150,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
     setIsLoading(false);
-  }, [googleClientIdExists]);
+  }, [googleClientIdExists, isRecoveringSession, isOfflineSession, showSessionExpiredModal]);
 
   const checkIsTrulyOffline = async (): Promise<boolean> => {
     if (typeof fetch === 'undefined' || typeof window === 'undefined') {
@@ -399,11 +1164,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const login = async () => {
+  const login = async (options?: LoginOptions) => {
     if (loginInFlightRef.current) {
       return;
     }
-    const clientId = getClientId();
+    const forceAccountSelect = Boolean(
+      options &&
+        typeof options === 'object' &&
+        'forceAccountSelect' in options &&
+        options.forceAccountSelect === true
+    );
+    const { clientId, proxyUrl } = getEffectiveAuthConfig();
     if (!clientId) {
       console.warn("No Google Client ID provided. Falling back to Mock Login.");
       await loginAsMock();
@@ -420,35 +1191,70 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsLoading(true);
       const redirectUri = window.location.origin + window.location.pathname;
       const csrfState = generateOAuthCsrfState();
-      sessionStorage.setItem('oauth_csrf_state', csrfState);
+      const loginHint =
+        !forceAccountSelect && !isMockModeRef.current
+          ? (userRef.current ?? readCachedGoogleUser())?.email
+          : undefined;
 
-      const scopes = [
-        'https://www.googleapis.com/auth/drive.readonly',
-        'https://www.googleapis.com/auth/drive.file',
-        'https://www.googleapis.com/auth/spreadsheets',
-        'email',
-        'profile'
-      ].join(' ');
+      let authUrl: string;
+      const pkce = proxyUrl ? await generatePkcePair() : null;
 
-      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?` + new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: 'token',
-        scope: scopes,
-        state: csrfState,
-        include_granted_scopes: 'true',
-        prompt: 'select_account'
-      }).toString();
+      if (proxyUrl && pkce) {
+        const rawHash = typeof window !== 'undefined' ? window.location.hash : '';
+        const returnHash =
+          rawHash &&
+          rawHash.startsWith('#/') &&
+          !rawHash.includes('access_token=') &&
+          !rawHash.includes('error=')
+            ? rawHash
+            : undefined;
+
+        savePendingOAuthTx({
+          state: csrfState,
+          codeVerifier: pkce.codeVerifier,
+          redirectUri,
+          ...(returnHash ? { returnHash } : {}),
+          createdAt: Date.now(),
+          mode: 'pkce',
+        });
+
+        authUrl = buildGoogleAuthUrl({
+          mode: 'pkce',
+          clientId,
+          redirectUri,
+          scope: OAUTH_SCOPES,
+          state: csrfState,
+          codeChallenge: pkce.codeChallenge,
+          loginHint,
+          forceAccountSelect,
+          includeGrantedScopes: true,
+        });
+      } else {
+        // Legacy implicit fallback when no Auth Proxy URL is configured
+        sessionStorage.setItem('oauth_csrf_state', csrfState);
+        authUrl = buildGoogleAuthUrl({
+          mode: 'implicit',
+          clientId,
+          redirectUri,
+          scope: OAUTH_SCOPES,
+          state: csrfState,
+          loginHint,
+          forceAccountSelect,
+          includeGrantedScopes: true,
+        });
+      }
 
       const win = typeof window !== 'undefined' ? (window as unknown as CustomWindow) : undefined;
       const isPlaywrightTest = !!win && (
         win.__PLAYWRIGHT__ === true ||
+        win.__PLAYWRIGHT_TEST__ === true ||
         (typeof navigator !== 'undefined' &&
           (navigator.userAgent.includes('Playwright') || navigator.webdriver === true))
       );
 
       if (isPlaywrightTest) {
-        console.log('Playwright test environment detected; awaiting SPA hashchange callback for OAuth.');
+        win.__LAST_OAUTH_URL__ = authUrl;
+        console.log('Playwright test environment detected; awaiting SPA OAuth callback.');
         setIsLoading(false);
         loginInFlightRef.current = false;
       } else {
@@ -470,7 +1276,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const loginAsMock = async () => {
+    const mockEpoch = ++sessionEpochRef.current;
+    bootRecoveryPromiseRef.current = null;
     const isOffline = await checkIsTrulyOffline();
+    if (sessionEpochRef.current !== mockEpoch) {
+      return;
+    }
     if (isOffline) {
       setAuthErrorToast('You are currently offline');
       showToast('You are currently offline', 'error');
@@ -483,12 +1294,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(mockUser);
     setIsAuthenticated(true);
     setIsMockMode(true);
+    setIsOfflineSession(false);
+    setIsRecoveringSession(false);
+    setShowSessionExpiredModal(false);
     localStorage.removeItem('expense_google_token_expires_at');
     localStorage.setItem('expense_mock_session', JSON.stringify(mockUser));
     localStorage.setItem('pref_mock_mode', 'true');
   };
 
   const logout = async () => {
+    sessionEpochRef.current += 1;
+    bootRecoveryPromiseRef.current = null;
     setIsLoading(true);
     const googleToken = localStorage.getItem('expense_google_token');
     if (googleToken) {
@@ -502,6 +1318,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Ignore revocation network errors
       }
     }
+
+    const sealedRecord = readSealedRefreshRecord();
+    if (sealedRecord) {
+      void revokeViaProxy({
+        proxyUrl: sealedRecord.proxyUrl,
+        sealedRefreshToken: sealedRecord.sealedToken,
+        clientId: sealedRecord.clientId,
+      }).catch(() => {});
+    }
+
+    clearSealedRefreshRecord();
+    clearPendingOAuthTx();
+    resetProxyRefreshController();
+    safeSessionStorageRemove('oauth_csrf_state');
     localStorage.removeItem('expense_google_token');
     localStorage.removeItem('expense_google_token_expires_at');
     localStorage.removeItem('expense_google_user');
@@ -510,6 +1340,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('expense_active_project_id');
     setUser(null);
     setIsAuthenticated(false);
+    setHasSealedRefreshToken(false);
+    setIsOfflineSession(false);
+    setIsRecoveringSession(false);
+    setShowSessionExpiredModal(false);
     setIsLoading(false);
   };
 
@@ -530,6 +1364,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isLoading,
       isMockMode,
       googleClientIdExists,
+      authPersistenceMode,
+      hasSealedRefreshToken,
+      isRecoveringSession,
+      isOfflineSession,
+      refreshAccessToken,
       login,
       loginAsMock,
       logout,

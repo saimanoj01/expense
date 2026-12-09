@@ -1133,6 +1133,8 @@ export class LocalStorageAdapter implements StorageAdapter {
 export class GoogleSheetsAdapter implements StorageAdapter {
   private getToken: () => string | null;
   private onAuthError?: (status: number) => void;
+  private refreshAccessToken?: () => Promise<string | null>;
+  private inflightTokenRefresh: Promise<string | null> | null = null;
 
   // In-memory cache for fast reads
   private projectsCache: Project[] | null = null;
@@ -1150,9 +1152,51 @@ export class GoogleSheetsAdapter implements StorageAdapter {
   private writeQueues: Record<string, Promise<unknown>> = {};
   private sheetRowCounts: Record<string, number> = {};
 
-  constructor(getToken: () => string | null, onAuthError?: (status: number) => void) {
+  constructor(
+    getToken: () => string | null,
+    onAuthError?: (status: number) => void,
+    refreshAccessToken?: () => Promise<string | null>
+  ) {
     this.getToken = getToken;
     this.onAuthError = onAuthError;
+    this.refreshAccessToken = refreshAccessToken;
+  }
+
+  private normalizeToken(token: string | null | undefined): string | null {
+    if (typeof token !== 'string') return null;
+    const trimmed = token.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  private requestFreshToken(): Promise<string | null> {
+    if (!this.refreshAccessToken) {
+      return Promise.resolve(null);
+    }
+    if (!this.inflightTokenRefresh) {
+      const refreshFn = this.refreshAccessToken;
+      const run = async (): Promise<string | null> => {
+        const token = await refreshFn();
+        return this.normalizeToken(token);
+      };
+      const tracked = run().finally(() => {
+        if (this.inflightTokenRefresh === tracked) {
+          this.inflightTokenRefresh = null;
+        }
+      });
+      this.inflightTokenRefresh = tracked;
+    }
+    return this.inflightTokenRefresh;
+  }
+
+  private async resolveTokenAfter401(previousToken: string): Promise<string | null> {
+    if (this.inflightTokenRefresh) {
+      return this.inflightTokenRefresh;
+    }
+    const latestToken = this.normalizeToken(this.getToken());
+    if (latestToken && latestToken !== previousToken) {
+      return latestToken;
+    }
+    return this.requestFreshToken();
   }
 
   private enqueueWrite<T>(projectId: string, task: () => Promise<T>): Promise<T> {
@@ -1163,14 +1207,44 @@ export class GoogleSheetsAdapter implements StorageAdapter {
   }
 
   private async fetchApi(url: string, options: RequestInit = {}) {
-    const token = this.getToken();
-    if (!token) throw new Error('Not authenticated');
-    const headers = new Headers(options.headers || {});
-    headers.set('Authorization', `Bearer ${token}`);
-    if (!headers.has('Content-Type') && options.method !== 'GET') {
-      headers.set('Content-Type', 'application/json');
+    let token = this.normalizeToken(this.getToken());
+    let hasRefreshed = false;
+
+    if (!token) {
+      if (this.refreshAccessToken) {
+        token = await this.requestFreshToken();
+        hasRefreshed = true;
+        if (!token) {
+          this.onAuthError?.(401);
+          throw new Error('Not authenticated');
+        }
+      } else {
+        throw new Error('Not authenticated');
+      }
     }
-    const response = await fetch(url, { ...options, headers });
+
+    const buildHeaders = (authToken: string): Headers => {
+      const headers = new Headers(options.headers || {});
+      headers.set('Authorization', `Bearer ${authToken}`);
+      if (!headers.has('Content-Type') && options.method !== 'GET') {
+        headers.set('Content-Type', 'application/json');
+      }
+      return headers;
+    };
+
+    let response = await fetch(url, { ...options, headers: buildHeaders(token) });
+
+    if (response.status === 401 && this.refreshAccessToken && !hasRefreshed) {
+      const freshToken = await this.resolveTokenAfter401(token);
+      hasRefreshed = true;
+      if (!freshToken) {
+        this.onAuthError?.(401);
+        const errorText = await response.text();
+        throw new Error(`API Error ${response.status}: ${errorText}`);
+      }
+      response = await fetch(url, { ...options, headers: buildHeaders(freshToken) });
+    }
+
     if (!response.ok) {
       if (response.status === 401) {
         this.onAuthError?.(401);
@@ -1196,17 +1270,48 @@ export class GoogleSheetsAdapter implements StorageAdapter {
   }
 
   private async fetchDriveModifiedTime(spreadsheetId: string): Promise<string | null> {
-    const token = this.getToken();
-    if (!token) return null;
-    try {
-      const response = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}?fields=modifiedTime`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      if (response.status === 401) {
+    let token = this.normalizeToken(this.getToken());
+    let hasRefreshed = false;
+
+    if (!token) {
+      if (!this.refreshAccessToken) return null;
+      try {
+        token = await this.requestFreshToken();
+        hasRefreshed = true;
+      } catch {
+        // Transient refresh failure: return null without wiping auth or triggering session-expired
+        return null;
+      }
+      if (!token) {
         this.onAuthError?.(401);
         return null;
       }
+    }
+
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}?fields=modifiedTime`;
+    try {
+      let response = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (response.status === 401) {
+        if (this.refreshAccessToken && !hasRefreshed) {
+          const freshToken = await this.resolveTokenAfter401(token);
+          hasRefreshed = true;
+          if (!freshToken) {
+            this.onAuthError?.(401);
+            return null;
+          }
+          response = await fetch(url, {
+            headers: { Authorization: `Bearer ${freshToken}` },
+          });
+        }
+        if (response.status === 401) {
+          this.onAuthError?.(401);
+          return null;
+        }
+      }
+
       if (!response.ok) return null;
       const text = await response.text();
       if (!text) return null;

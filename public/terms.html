@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0B0C0F" />
+    <title>Terms of Service — Nidhi</title>
+    <style>
+      :root {
+        --bg: #0b0c0f;
+        --card: #131418;
+        --border: #262830;
+        --fg: #edeef1;
+        --muted: #9da0a8;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #fafaf9;
+          --card: #ffffff;
+          --border: #e4e4e7;
+          --fg: #0d0e11;
+          --muted: #5a5e66;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        line-height: 1.6;
+        padding: 32px 16px 64px;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 28px 24px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 28px;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        margin: 24px 0 8px;
+        font-size: 16px;
+      }
+      p,
+      li {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      strong {
+        color: var(--fg);
+      }
+      a {
+        color: var(--fg);
+      }
+      .meta {
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 20px;
+      }
+      .footer {
+        margin-top: 28px;
+        padding-top: 16px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Nidhi Terms of Service</h1>
+      <p class="meta">Last updated: December 9, 2026</p>
+
+      <p>
+        <strong>Nidhi</strong> is an open-source personal finance, expense tracking, and budget
+        planning web application. By using Nidhi, you agree to these terms.
+      </p>
+
+      <h2>1. Your Data Ownership</h2>
+      <p>
+        You retain full ownership and control of all transactions, categories, budgets, notes, and
+        workspace spreadsheets stored in your Google account or exported from Nidhi. You may export
+        a full JSON snapshot or CSV ledger, or stop using Nidhi, at any time.
+      </p>
+
+      <h2>2. Provided As-Is &amp; No Financial Advice</h2>
+      <p>
+        Nidhi is provided on an &ldquo;as-is&rdquo; and &ldquo;as-available&rdquo; basis without
+        warranties of any kind. Nidhi is a personal record-keeping and budgeting tool and does not
+        provide financial, tax, legal, or accounting advice. You are responsible for maintaining
+        backups of important financial records (for example, via Nidhi's built-in JSON Snapshot
+        export, CSV export, or Google Drive version history).
+      </p>
+
+      <h2>3. Third-Party Services</h2>
+      <p>
+        Cloud synchronization relies on Google Sheets and Google Drive APIs (and, if enabled, a
+        stateless OAuth token-refresh proxy that stores zero user data) and is subject to your
+        agreement with Google's Terms of Service. Optional AI categorization, if you supply your own
+        Google Gemini API key, is subject to Google's Gemini API terms.
+      </p>
+
+      <h2>4. Contact</h2>
+      <p>
+        Source code and issue tracking are hosted at
+        <a
+          href="https://github.com/saimanoj01/expense"
+          rel="noopener noreferrer"
+          target="_blank"
+          >github.com/saimanoj01/expense</a
+        >.
+      </p>
+
+      <div class="footer">
+        <a href="./">&larr; Back to Nidhi</a>
+        <a href="./privacy.html">Privacy Policy</a>
+      </div>
+    </main>
+  </body>
+</html>

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Project, StorageAdapter, LocalStorageAdapter, GoogleSheetsAdapter } from '../services/storage';
 import { useAuth } from './AuthContext';
 import { getCurrentLocalMonth, parseHash } from '../utils/navigation';
@@ -24,7 +24,15 @@ export interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isAuthenticated, isMockMode, isLoading: authIsLoading, setShowSessionExpiredModal } = useAuth();
+  const {
+    isAuthenticated,
+    isMockMode,
+    isLoading: authIsLoading,
+    isRecoveringSession,
+    isOfflineSession,
+    refreshAccessToken,
+    setShowSessionExpiredModal,
+  } = useAuth();
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
@@ -33,21 +41,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isProjectsLoaded, setIsProjectsLoaded] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Memoize storage adapter selection based on AuthContext state
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
+
+  const isMockModeRef = useRef<boolean>(isMockMode);
+  isMockModeRef.current = isMockMode;
+
+  const isRecoveringSessionRef = useRef<boolean>(isRecoveringSession);
+  isRecoveringSessionRef.current = isRecoveringSession;
+
+  const isOfflineSessionRef = useRef<boolean>(isOfflineSession);
+  isOfflineSessionRef.current = isOfflineSession;
+
+  const handleAuthError = useCallback(
+    (status: number) => {
+      if (status !== 401) return;
+      if (
+        !isAuthenticatedRef.current ||
+        isMockModeRef.current ||
+        isRecoveringSessionRef.current ||
+        isOfflineSessionRef.current
+      ) {
+        return;
+      }
+      setShowSessionExpiredModal(true);
+    },
+    [setShowSessionExpiredModal]
+  );
+
+  const adapterRefreshAccessToken = useCallback(
+    () =>
+      refreshAccessToken({
+        reason: '401_retry',
+        force: true,
+        throwOnTransient: true,
+      }),
+    [refreshAccessToken]
+  );
+
+  // Memoize storage adapter selection based on AuthContext state.
+  // handleAuthError and adapterRefreshAccessToken remain referentially stable across
+  // token rotations so GoogleSheetsAdapter and its in-memory cache are never rebuilt.
   const storageAdapter: StorageAdapter = useMemo(() => {
     if (isMockMode) {
       return new LocalStorageAdapter();
     } else {
       return new GoogleSheetsAdapter(
         () => localStorage.getItem('expense_google_token'),
-        status => {
-          if (status === 401) {
-            setShowSessionExpiredModal(true);
-          }
-        }
+        handleAuthError,
+        adapterRefreshAccessToken
       );
     }
-  }, [isMockMode, setShowSessionExpiredModal]);
+  }, [isMockMode, handleAuthError, adapterRefreshAccessToken]);
 
   useEffect(() => {
     interface WindowWithPlaywright extends Window {
@@ -61,13 +106,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [storageAdapter]);
 
   // Load projects list when user becomes authenticated or storage adapter changes
-  const loadProjects = React.useCallback(async () => {
+  const loadProjects = useCallback(async () => {
     if (!isAuthenticated) return;
     setIsLoading(true);
     setError(null);
     try {
       const list = await storageAdapter.getProjects();
-      setProjects(list);
+      if (list.length > 0 || !isOfflineSessionRef.current) {
+        setProjects(list);
+      }
 
       // Determine target project ID to select on initialization (prefer query param from hash if present)
       const parsedInitial = parseHash(window.location.hash);
@@ -77,7 +124,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         found = list[0];
       }
       if (found) {
-        setActiveProject(found);
+        // Spread a fresh object reference so downstream activeProject effects refresh cleanly after reconnect
+        setActiveProject({ ...found });
         setCurrentView('dashboard');
         localStorage.setItem('expense_active_project_id', found.id);
         if (
@@ -90,7 +138,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const targetMonth = parsedInitial.month || getCurrentLocalMonth();
           window.history.replaceState(null, '', `#/month/${targetMonth}`);
         }
-      } else {
+      } else if (!isRecoveringSessionRef.current && !isOfflineSessionRef.current) {
         setActiveProject(null);
         setCurrentView('project-selector');
         localStorage.removeItem('expense_active_project_id');
@@ -105,18 +153,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [isAuthenticated, storageAdapter]);
 
   useEffect(() => {
-    if (authIsLoading) return;
+    if (authIsLoading || isRecoveringSession) return;
     if (isAuthenticated) {
       setIsLoading(true);
-      loadProjects();
-    } else {
+      void loadProjects();
+    } else if (!isOfflineSessionRef.current) {
       setProjects([]);
       setActiveProject(null);
       setCurrentView('project-selector');
       setIsLoading(false);
       setIsProjectsLoaded(false);
     }
-  }, [isAuthenticated, authIsLoading, loadProjects]);
+  }, [isAuthenticated, authIsLoading, isRecoveringSession, loadProjects]);
+
+  // Soft-refetch projects & active workspace data when recovering from an offline session (never window.location.reload)
+  const prevOfflineSessionRef = useRef<boolean>(isOfflineSession);
+  useEffect(() => {
+    const wasOffline = prevOfflineSessionRef.current;
+    prevOfflineSessionRef.current = isOfflineSession;
+    if (
+      wasOffline &&
+      !isOfflineSession &&
+      isAuthenticated &&
+      !authIsLoading &&
+      !isRecoveringSession
+    ) {
+      storageAdapter.invalidateCache?.();
+      void loadProjects();
+    }
+  }, [
+    isOfflineSession,
+    isAuthenticated,
+    authIsLoading,
+    isRecoveringSession,
+    storageAdapter,
+    loadProjects,
+  ]);
 
   const selectProject = (projectId: string | null) => {
     if (!projectId) {
